@@ -2,8 +2,9 @@ use crate::assets::Assets;
 use crate::platform::{begin_window_drag, configure_windows_surface, toggle_window_zoom};
 use crate::todo::{TodoPanel, TodosChanged};
 use crate::ui::{
-    file_icon, git_state_cell, git_state_line, message_panel, project_type_color, scan_state_color,
-    scan_status, section_label, window_control, workbench_message,
+    badge, ellipsis_line, file_icon, git_state_line, message_panel, project_badges,
+    project_type_color, scan_state_color, scan_status, section_label, short_age, window_control,
+    workbench_message,
 };
 use devhub_core::{
     cache_path, generate_mcp_auth_token, git_branches_cancellable, git_commit_cancellable,
@@ -25,11 +26,11 @@ use devhub_core::{
 };
 use devhub_gpui::{
     detect_editors, filtered_commands, filtered_editors, filtered_project_indices, filtered_themes,
-    has_scan_sources, language_for_path, next_selection, omit_markdown_images, parse_unified_diff,
-    partition_local_scan_roots, persistence_status_text, previous_selection, scan_sources_changed,
-    should_show_ftue, visible_project_row, Activity, CommandId, CommandSpec, DetectedEditor,
-    DiffLine, DiffLineKind, PersistenceHistory, ScanModel, ScanState, TerminalLaunch,
-    TerminalPanel, Theme, MONO_FONT, TERMINAL_FONT, UI_FONT,
+    has_scan_sources, language_for_path, next_selection, omit_markdown_images, open_in_hx,
+    parse_unified_diff, partition_local_scan_roots, persistence_status_text, previous_selection,
+    scan_sources_changed, should_show_ftue, visible_project_row, Activity, CommandId, CommandSpec,
+    DetectedEditor, DiffLine, DiffLineKind, PersistenceHistory, ScanModel, ScanState,
+    TerminalLaunch, TerminalPanel, Theme, MONO_FONT, TERMINAL_FONT, UI_FONT,
 };
 use devhub_mcp::http::McpHttpServer;
 use gpui::prelude::*;
@@ -1780,11 +1781,19 @@ impl DevHubLite {
             return Vec::new();
         };
         let query = self.launcher_query.trim().to_lowercase();
-        branches
+        let mut branches = branches
             .iter()
             .filter(|branch| query.is_empty() || branch.name.to_lowercase().contains(&query))
             .cloned()
-            .collect()
+            .collect::<Vec<_>>();
+        // Current branch first, then the most recently committed.
+        branches.sort_by_key(|branch| {
+            (
+                !branch.current,
+                std::cmp::Reverse(branch.last_commit.unwrap_or(0)),
+            )
+        });
+        branches
     }
 
     fn launcher_editors(&self) -> Vec<DetectedEditor> {
@@ -2280,6 +2289,14 @@ impl DevHubLite {
         self.launch_selected_in_zed(cx);
     }
 
+    fn launch_selected_in_hx(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project().cloned() else {
+            return;
+        };
+        self.launch_error = open_in_hx(&project, self.config.terminal.as_deref()).err();
+        cx.notify();
+    }
+
     fn launch_selected_in_zed(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project().cloned() else {
             return;
@@ -2751,7 +2768,6 @@ impl DevHubLite {
                             .min_w_0()
                             .flex_1()
                             .font_family(MONO_FONT)
-                            .text_size(px(9.0))
                             .text_color(theme.text_muted)
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -4301,14 +4317,9 @@ impl DevHubLite {
                     .hover(move |style| style.bg(theme.surface_hover))
                     .child(
                         div()
-                            .w(px(30.0))
+                            .w(px(36.0))
                             .flex_shrink_0()
-                            .text_color(if main {
-                                theme.accent
-                            } else {
-                                theme.text_disabled
-                            })
-                            .child(if main { "main" } else { "" }),
+                            .when(main, |cell| cell.child(badge("main", theme.accent))),
                     )
                     .child(
                         div()
@@ -4412,6 +4423,15 @@ impl DevHubLite {
             .map(relative_modified)
             .unwrap_or_else(|| "unknown".into());
         let source_label = project.source.label().to_string();
+        let copies_here = self
+            .selected
+            .map(|selected| {
+                let (groups, owner) = self.copy_groups();
+                owner
+                    .get(selected)
+                    .map_or(1, |&group| groups[group].copies.len())
+            })
+            .unwrap_or(1);
         let app = cx.entity();
 
         div()
@@ -4499,12 +4519,18 @@ impl DevHubLite {
                             .font_family(MONO_FONT)
                             .text_size(px(9.0))
                             .text_color(theme.text_disabled)
-                            .child(project.project_type.label())
-                            .child("·")
-                            .child(source_label)
-                            .when(project.has_git, |metadata| metadata.child("·").child("Git"))
-                            .child("·")
-                            .child(modified),
+                            .child(badge(
+                                project.project_type.label(),
+                                project_type_color(theme, project.project_type),
+                            ))
+                            .child(badge(source_label, theme.text_muted))
+                            .when(project.has_git, |metadata| {
+                                metadata.child(badge("git", theme.text_muted))
+                            })
+                            .when(copies_here > 1, |metadata| {
+                                metadata.child(badge(format!("×{copies_here}"), theme.text_muted))
+                            })
+                            .child(format!("modified {modified}")),
                     )
                     .when_some(project.git_state.as_ref(), |header, state| {
                         header.child(git_state_line(theme, state))
@@ -6845,9 +6871,10 @@ impl DevHubLite {
             LauncherMode::Activity => "MCP activity",
         };
         let panel_width = match mode {
-            LauncherMode::Branches => 280.0,
+            LauncherMode::Branches => 400.0,
             LauncherMode::Editors => 300.0,
-            LauncherMode::Commands | LauncherMode::Projects | LauncherMode::Themes => 350.0,
+            LauncherMode::Projects => 440.0,
+            LauncherMode::Commands | LauncherMode::Themes => 350.0,
             LauncherMode::Activity => 420.0,
         };
         let window_width: f32 = window.bounds().size.width.into();
@@ -6886,9 +6913,30 @@ impl DevHubLite {
                 .enumerate()
                 .map(|(index, branch)| {
                     let app = app.clone();
+                    // Upstream state: ahead/behind, gone, or no upstream.
+                    let mut track = div()
+                        .w(px(72.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(3.0));
+                    if branch.upstream_gone {
+                        track = track.child(badge("gone", theme.warning));
+                    } else if branch.upstream.is_none() {
+                        track = track.child(badge("local", theme.text_muted));
+                    } else {
+                        if branch.ahead > 0 {
+                            track = track.child(badge(format!("↑{}", branch.ahead), theme.accent));
+                        }
+                        if branch.behind > 0 {
+                            track =
+                                track.child(badge(format!("↓{}", branch.behind), theme.text_muted));
+                        }
+                    }
                     div()
                         .id(("branch", index))
-                        .h(px(26.0))
+                        .h(px(40.0))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -6918,12 +6966,43 @@ impl DevHubLite {
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.0))
-                                .text_color(theme.text)
-                                .child(branch.name),
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            ellipsis_line(branch.name.clone())
+                                                .flex_1()
+                                                .font_family(MONO_FONT)
+                                                .text_size(px(11.0))
+                                                .text_color(theme.text),
+                                        )
+                                        .child(track)
+                                        .child(
+                                            div()
+                                                .w(px(30.0))
+                                                .flex_shrink_0()
+                                                .text_right()
+                                                .font_family(MONO_FONT)
+                                                .text_size(px(10.0))
+                                                .text_color(theme.text_disabled)
+                                                .child(
+                                                    branch
+                                                        .last_commit
+                                                        .map(short_age)
+                                                        .unwrap_or_default(),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    ellipsis_line(branch.subject.clone())
+                                        .text_size(px(10.0))
+                                        .text_color(theme.text_disabled),
+                                ),
                         )
                         .on_click(move |_, window, cx| {
                             app.update(cx, |this, cx| {
@@ -7033,67 +7112,84 @@ impl DevHubLite {
                         .into_any_element()
                 })
                 .collect::<Vec<_>>(),
-            LauncherMode::Projects => self
-                .launcher_project_indices()
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, project_index)| {
-                    let project = self.scan.projects.get(project_index)?;
-                    let app = app.clone();
-                    Some(
-                        div()
-                            .id(("project-switch", index))
-                            .h(px(26.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .border_b_1()
-                            .border_color(theme.border.opacity(0.35))
-                            .cursor_pointer()
-                            .bg(if self.launcher_selected == index {
-                                theme.surface_selected
-                            } else {
-                                theme.surface_background
-                            })
-                            .hover(move |style| style.bg(theme.surface_hover))
-                            .child(
-                                Icon::new(IconName::Folder)
-                                    .size(px(13.0))
-                                    .text_color(theme.accent),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .max_w(px(132.0))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text)
-                                    .child(project.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(8.0))
-                                    .text_color(theme.text_disabled)
-                                    .child(project.path.to_string_lossy().into_owned()),
-                            )
-                            .on_click(move |_, window, cx| {
-                                app.update(cx, |this, cx| {
-                                    this.launcher_selected = index;
-                                    this.accept_launcher_selection(window, cx);
-                                });
-                            })
-                            .into_any_element(),
-                    )
-                })
-                .collect::<Vec<_>>(),
+            LauncherMode::Projects => {
+                let (copy_groups, copy_owner) = self.copy_groups();
+                self.launcher_project_indices()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, project_index)| {
+                        let project = self.scan.projects.get(project_index)?;
+                        let copy_count = copy_groups[copy_owner[project_index]].copies.len();
+                        let app = app.clone();
+                        Some(
+                            div()
+                                .id(("project-switch", index))
+                                .h(px(40.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .border_b_1()
+                                .border_color(theme.border.opacity(0.35))
+                                .cursor_pointer()
+                                .bg(if self.launcher_selected == index {
+                                    theme.surface_selected
+                                } else {
+                                    theme.surface_background
+                                })
+                                .hover(move |style| style.bg(theme.surface_hover))
+                                .child(
+                                    Icon::new(IconName::Folder)
+                                        .size(px(13.0))
+                                        .text_color(theme.accent),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .child(
+                                                    ellipsis_line(project.name.clone())
+                                                        .flex_1()
+                                                        .text_size(px(12.0))
+                                                        .text_color(theme.text),
+                                                )
+                                                .child(project_badges(
+                                                    theme,
+                                                    project.git_state.as_ref(),
+                                                    copy_count,
+                                                    project.project_type,
+                                                )),
+                                        )
+                                        .child(
+                                            ellipsis_line(format!(
+                                                "{}  {}",
+                                                project.source.label(),
+                                                project.path.to_string_lossy()
+                                            ))
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(9.0))
+                                            .text_color(theme.text_disabled),
+                                        ),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    app.update(cx, |this, cx| {
+                                        this.launcher_selected = index;
+                                        this.accept_launcher_selection(window, cx);
+                                    });
+                                })
+                                .into_any_element(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
             LauncherMode::Themes => filtered_themes(&self.launcher_query)
                 .into_iter()
                 .enumerate()
@@ -7623,7 +7719,6 @@ impl Render for DevHubLite {
                                 } else {
                                     theme.sidebar_background
                                 };
-                                let type_color = project_type_color(theme, project.project_type);
                                 let show_hover = menu_project_index
                                     .is_none_or(|menu_idx| menu_idx == project_index);
 
@@ -7693,29 +7788,15 @@ impl Render for DevHubLite {
                                                     .child(project.name.clone()),
                                             ),
                                     )
-                                    .child(git_state_cell(theme, project.git_state.as_ref()))
                                     .child(
-                                        div()
-                                            .w(px(26.0))
-                                            .flex_shrink_0()
-                                            .text_right()
-                                            .font_family(MONO_FONT)
-                                            .text_size(px(10.0))
-                                            .text_color(theme.text_disabled)
-                                            .when(copy_count > 1, |cell| {
-                                                cell.child(format!("×{copy_count}"))
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(52.0))
-                                            .mr_2()
-                                            .flex_shrink_0()
-                                            .text_right()
-                                            .font_family(MONO_FONT)
-                                            .text_size(px(10.0))
-                                            .text_color(type_color)
-                                            .child(project.project_type.label()),
+                                        project_badges(
+                                            theme,
+                                            project.git_state.as_ref(),
+                                            copy_count,
+                                            project.project_type,
+                                        )
+                                        .ml_2()
+                                        .mr_2(),
                                     )
                                     .on_mouse_down(
                                         MouseButton::Right,
@@ -7987,6 +8068,27 @@ impl Render for DevHubLite {
                             .on_click(move |_, _, cx| {
                                 app.update(cx, |this, cx| {
                                     this.launch_selected_in_zed(cx);
+                                });
+                            })
+                    })
+                    .child({
+                        let app = cx.entity();
+                        Button::new("open-project-in-hx")
+                            .child(div().text_size(px(9.0)).line_height(px(10.0)).child("hx"))
+                            .tooltip("Open project in hx (new terminal window)")
+                            .xsmall()
+                            .compact()
+                            .custom(chrome_button_style)
+                            .h(px(18.0))
+                            .px(px(5.0))
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .font_family(MONO_FONT)
+                            .text_size(px(9.0))
+                            .disabled(!has_selected_project)
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |this, cx| {
+                                    this.launch_selected_in_hx(cx);
                                 });
                             })
                     })

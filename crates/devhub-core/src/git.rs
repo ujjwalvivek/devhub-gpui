@@ -78,6 +78,16 @@ pub struct GitStatus {
 pub struct GitBranch {
     pub name: String,
     pub current: bool,
+    /// Upstream branch, e.g. `origin/main`.
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    /// The upstream is configured but no longer exists.
+    pub upstream_gone: bool,
+    /// Committer time of the branch tip, unix seconds.
+    pub last_commit: Option<u64>,
+    /// Subject line of the branch tip.
+    pub subject: String,
 }
 
 impl GitStatus {
@@ -405,7 +415,7 @@ pub fn git_branches_cancellable(
         project,
         &[
             "for-each-ref",
-            "--format=%(HEAD)%09%(refname:short)%00",
+            "--format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(upstream:track,nobracket)%09%(committerdate:unix)%09%(contents:subject)%00",
             "refs/heads",
         ],
         CommandClass::Local,
@@ -1032,15 +1042,35 @@ fn parse_branches(output: &[u8]) -> Result<Vec<GitBranch>, GitError> {
         .map(|record| record.trim_matches(['\r', '\n']))
         .filter(|record| !record.is_empty())
         .map(|record| {
-            let Some((head, name)) = record.split_once('\t') else {
+            // HEAD marker, name, upstream, track, commit time, subject (last,
+            // so a tab inside a subject stays in it).
+            let mut fields = record.splitn(6, '\t');
+            let (Some(head), Some(name)) = (fields.next(), fields.next()) else {
                 return Err(GitError::new(
                     GitErrorKind::CommandFailed,
                     "Git branch list returned a malformed record",
                 ));
             };
+            let upstream = fields.next().filter(|value| !value.is_empty());
+            let track = fields.next().unwrap_or_default();
+            let mut ahead = 0;
+            let mut behind = 0;
+            for part in track.split(',').map(str::trim) {
+                if let Some(count) = part.strip_prefix("ahead ") {
+                    ahead = count.parse().unwrap_or_default();
+                } else if let Some(count) = part.strip_prefix("behind ") {
+                    behind = count.parse().unwrap_or_default();
+                }
+            }
             Ok(GitBranch {
                 name: name.to_string(),
                 current: head.starts_with('*'),
+                upstream: upstream.map(str::to_string),
+                ahead,
+                behind,
+                upstream_gone: track.trim() == "gone",
+                last_commit: fields.next().and_then(|value| value.trim().parse().ok()),
+                subject: fields.next().unwrap_or_default().to_string(),
             })
         })
         .collect()
@@ -1296,17 +1326,42 @@ mod tests {
 
     #[test]
     fn parses_branch_list_with_current_marker() {
-        let branches = parse_branches(b" \tfeature\0*\tmain\0").unwrap();
+        let branches = parse_branches(
+            b" \tfeature\torigin/feature\tgone\t1700000000\tWIP\0*\tmain\torigin/main\tahead 2, behind 1\t1700000100\tFix\tthe thing\0 \tlocal\t\t\t1700000200\tNotes\0",
+        )
+        .unwrap();
         assert_eq!(
             branches,
             vec![
                 GitBranch {
                     name: "feature".into(),
                     current: false,
+                    upstream: Some("origin/feature".into()),
+                    ahead: 0,
+                    behind: 0,
+                    upstream_gone: true,
+                    last_commit: Some(1_700_000_000),
+                    subject: "WIP".into(),
                 },
                 GitBranch {
                     name: "main".into(),
                     current: true,
+                    upstream: Some("origin/main".into()),
+                    ahead: 2,
+                    behind: 1,
+                    upstream_gone: false,
+                    last_commit: Some(1_700_000_100),
+                    subject: "Fix\tthe thing".into(),
+                },
+                GitBranch {
+                    name: "local".into(),
+                    current: false,
+                    upstream: None,
+                    ahead: 0,
+                    behind: 0,
+                    upstream_gone: false,
+                    last_commit: Some(1_700_000_200),
+                    subject: "Notes".into(),
                 },
             ]
         );

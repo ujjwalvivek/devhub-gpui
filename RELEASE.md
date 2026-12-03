@@ -15,6 +15,15 @@ This update cleans up the project list: each repository appears once, other peop
 - Every scan records each repository's branch, upstream, commits ahead and behind, changed files (staged, unstaged, untracked, conflicted), stashes, a merge, rebase, cherry-pick, revert or bisect in progress, and the last commit time. SSH hosts are read in the same scan, without one connection per repository.
 - The project list marks changed files, ahead and behind, conflicts and detached HEADs; the overview shows a one-line summary. `list_projects` carries the same line as `git`. Ahead and behind compare with each copy's last fetch.
 
+### Open in hx
+
+- A titlebar button opens the project in hx (Helix) in a new terminal window. Local projects start in the project folder; SSH projects run `ssh -t` to the host and start hx there in a login shell. The terminal is `terminal` from `config.toml`, else `$TERMINAL`, else the first of Ghostty, kitty, WezTerm, foot, Alacritty, Konsole, GNOME Terminal, Xfce Terminal or xterm on PATH.
+
+### List, pickers and badges
+
+- Project rows show the name, then badges for git state, copies and type in fixed columns. The project picker shows the same badges with each repository's host and path; the branch picker lists the current branch first, then by latest commit, with upstream state (ahead, behind, gone, local), commit age and the last commit's subject.
+- Long names and paths end in an ellipsis instead of being cut off.
+
 ### Only your repositories
 
 - `remote_owners` in `config.toml` lists the remote owners to show; clones of other people's projects are left out, and folders without a remote always stay.

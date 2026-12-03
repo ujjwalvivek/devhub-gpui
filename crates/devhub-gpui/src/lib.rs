@@ -1,6 +1,7 @@
 mod commands;
 mod diagnostics;
 mod editors;
+mod hx;
 mod scan;
 mod shell;
 mod terminal;
@@ -9,6 +10,7 @@ mod theme;
 pub use commands::{filtered_commands, filtered_themes, CommandId, CommandSpec, ThemeSelection};
 pub use diagnostics::{persistence_status_text, PersistenceHistory};
 pub use editors::{detect_editors, filtered_editors, DetectedEditor};
+pub use hx::{find_terminal, hx_launch, open_in_hx, HxLaunch};
 pub use shell::{visible_project_row, Activity};
 pub use terminal::{TerminalLaunch, TerminalPanel};
 

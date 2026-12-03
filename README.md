@@ -10,7 +10,7 @@ A local-first project hub for local and SSH repositories, built in Rust with GPU
 - Read READMEs and source files, browse trees, and search project content.
 - Inspect Git changes and diffs; stage, discard, commit, switch branches, fetch, push, and browse commit history.
 - Run one project-rooted local or SSH terminal that survives panel collapse.
-- Open projects directly in Zed or another compatible detected editor.
+- Open projects directly in Zed or another compatible detected editor, or in hx (Helix) in a new terminal window, over SSH for remote projects. `terminal` in `config.toml` picks the terminal (for example `"ghostty"`); otherwise `$TERMINAL` or the first supported terminal on PATH is used.
 - Navigate common workflows from the keyboard and command palette.
 - Expose bounded, read-only project intelligence through MCP.
 - Keep per-project todos beside the project panel for quick context handoff.

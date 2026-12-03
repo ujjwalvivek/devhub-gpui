@@ -139,48 +139,110 @@ pub(crate) fn project_type_color(theme: Theme, project_type: ProjectType) -> Hsl
     }
 }
 
-/// Width of the git column in the project list.
-pub(crate) const GIT_CELL_WIDTH: f32 = 60.0;
+/// A small square-cornered label: tinted fill, thin border and text in `color`.
+pub(crate) fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
+    div()
+        .flex_shrink_0()
+        .h(px(15.0))
+        .px(px(5.0))
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(color.opacity(0.35))
+        .bg(color.opacity(0.12))
+        .font_family(MONO_FONT)
+        .text_size(px(9.0))
+        .text_color(color)
+        .child(text.into())
+}
 
-/// The project list's git column: right-aligned text in prompt style, `!`
-/// for a conflict, an unfinished merge or rebase or a git error, `@` for a
-/// detached HEAD, `~N` changed files, `↑N` ahead, `↓N` behind. Always the same
-/// width, empty for a clean repository in sync, so the columns after it line up.
+/// Git badges for a project row: `!` for a conflict, an unfinished merge or
+/// rebase or a git error, `@` for a detached HEAD, `~N` changed files, `↑N`
+/// ahead, `↓N` behind. Nothing for a clean repository in sync.
 pub(crate) fn git_state_cell(theme: Theme, state: Option<&GitState>) -> AnyElement {
     let mut cell = div()
-        .w(px(GIT_CELL_WIDTH))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_end()
-        .gap_1()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .font_family(MONO_FONT)
-        .text_size(px(10.0));
+        .gap(px(3.0));
     let Some(state) = state else {
         return cell.into_any_element();
     };
-    let mut parts: Vec<(String, Hsla)> = Vec::new();
     if state.error.is_some() || state.conflicted > 0 || state.operation.is_some() {
-        parts.push(("!".into(), theme.error));
+        cell = cell.child(badge("!", theme.error));
     }
     if state.detached {
-        parts.push(("@".into(), theme.text_muted));
+        cell = cell.child(badge("@", theme.text_muted));
     }
     if state.changed > 0 {
-        parts.push((format!("~{}", state.changed), theme.warning));
+        cell = cell.child(badge(format!("~{}", state.changed), theme.warning));
     }
     if state.ahead > 0 {
-        parts.push((format!("↑{}", state.ahead), theme.accent));
+        cell = cell.child(badge(format!("↑{}", state.ahead), theme.accent));
     }
     if state.behind > 0 {
-        parts.push((format!("↓{}", state.behind), theme.text_muted));
-    }
-    for (text, color) in parts {
-        cell = cell.child(div().text_color(color).child(text));
+        cell = cell.child(badge(format!("↓{}", state.behind), theme.text_muted));
     }
     cell.into_any_element()
+}
+
+/// The badges at the end of a project row: git state, ×N copies when the
+/// repository has several, and the type. The type badge has a fixed width, so
+/// the type column lines up while the other badges sit close beside it.
+pub(crate) fn project_badges(
+    theme: Theme,
+    state: Option<&GitState>,
+    copy_count: usize,
+    project_type: ProjectType,
+) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .child(git_state_cell(theme, state))
+        .when(copy_count > 1, |row| {
+            row.child(badge(format!("×{copy_count}"), theme.text_muted))
+        })
+        .child(
+            badge(
+                project_type.label(),
+                project_type_color(theme, project_type),
+            )
+            .w(px(48.0))
+            .justify_center(),
+        )
+}
+
+/// Compact age for list columns: `now`, `5m`, `3h`, `4d`, `6w`, `5mo`, `2y`.
+pub(crate) fn short_age(timestamp: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(timestamp);
+    let elapsed = now.saturating_sub(timestamp);
+    match elapsed {
+        0..=59 => "now".into(),
+        60..=3_599 => format!("{}m", elapsed / 60),
+        3_600..=86_399 => format!("{}h", elapsed / 3_600),
+        86_400..=1_209_599 => format!("{}d", elapsed / 86_400),
+        1_209_600..=5_183_999 => format!("{}w", elapsed / 604_800),
+        5_184_000..=31_535_999 => format!("{}mo", elapsed / 2_592_000),
+        _ => format!("{}y", elapsed / 31_536_000),
+    }
+}
+
+/// One line of text that ends in an ellipsis when it does not fit. The
+/// wrapper takes the width it is given; gpui only truncates text that wraps.
+pub(crate) fn ellipsis_line(text: impl Into<SharedString>) -> Div {
+    div().min_w_0().overflow_hidden().child(
+        div()
+            .w_full()
+            .text_ellipsis()
+            .line_clamp(1)
+            .child(text.into()),
+    )
 }
 
 /// The overview's git line, from the last scan.

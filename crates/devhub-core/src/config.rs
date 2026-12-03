@@ -131,6 +131,11 @@ pub struct Config {
     /// (any entry with a slash) whose copies win. Empty puts local copies first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preferred_sources: Vec<String>,
+
+    /// Terminal that "Open in hx" starts, e.g. `ghostty` or `konsole`. Unset
+    /// uses `$TERMINAL`, then the first supported terminal on PATH.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -232,6 +237,7 @@ impl Default for Config {
             mcp_auth_token: None,
             remote_owners: Vec::new(),
             preferred_sources: Vec::new(),
+            terminal: None,
         }
     }
 }
@@ -613,6 +619,7 @@ mod tests {
             mcp_auth_token: None,
             remote_owners: vec!["example-owner".into()],
             preferred_sources: vec!["build".into()],
+            terminal: Some("ghostty".into()),
         };
 
         let serialized = toml::to_string_pretty(&config).unwrap();
