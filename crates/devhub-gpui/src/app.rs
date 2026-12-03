@@ -8074,17 +8074,25 @@ impl Render for DevHubLite {
                     .child({
                         let app = cx.entity();
                         Button::new("open-project-in-hx")
-                            .child(div().text_size(px(9.0)).line_height(px(10.0)).child("hx"))
+                            // A boxed "hx" the height of the neighbouring icons.
+                            .child(
+                                div()
+                                    .h(px(14.0))
+                                    .px(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .border_1()
+                                    .border_color(theme.border_strong)
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(9.0))
+                                    .line_height(px(10.0))
+                                    .child("hx"),
+                            )
                             .tooltip("Open project in hx (new terminal window)")
                             .xsmall()
                             .compact()
                             .custom(chrome_button_style)
-                            .h(px(18.0))
-                            .px(px(5.0))
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .font_family(MONO_FONT)
-                            .text_size(px(9.0))
+                            .h(px(20.0))
                             .disabled(!has_selected_project)
                             .on_click(move |_, _, cx| {
                                 app.update(cx, |this, cx| {
