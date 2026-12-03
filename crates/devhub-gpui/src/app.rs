@@ -9767,6 +9767,8 @@ pub(crate) fn run() {
                     window.set_app_id("devhub-gpui");
                 }
                 configure_windows_surface(window);
+                #[cfg(target_os = "linux")]
+                nudge_first_frame_on_nvidia_wayland(window, cx);
                 let app = cx.new(|cx| DevHubLite::new(window, cx));
                 app.update(cx, |this, cx| this.restore_last_project(cx));
                 cx.new(|cx| gpui_component::Root::new(app, window, cx))
@@ -9776,6 +9778,38 @@ pub(crate) fn run() {
 
         cx.activate(true);
     });
+}
+
+/// On NVIDIA under Wayland (niri), GPUI 0.2.2 presents the window's first
+/// frame and then nothing until the compositor resizes it; a maximize and
+/// restore brings it to life. So, shortly after the window opens, maximize it
+/// and restore it. It has to be the compositor's resize: resizing from the app
+/// sets the window geometry without the shadow inset, and niri then draws its
+/// border around the transparent shadow area.
+#[cfg(target_os = "linux")]
+fn nudge_first_frame_on_nvidia_wayland(window: &mut Window, cx: &mut App) {
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let nvidia = std::path::Path::new("/proc/driver/nvidia/version").exists();
+    let nudge = match std::env::var("DEVHUB_RESIZE_NUDGE").ok().as_deref() {
+        Some("0") => false,
+        Some("1") => on_wayland,
+        _ => on_wayland && nvidia,
+    };
+    if !nudge {
+        return;
+    }
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let _ = cx.update(|window, _| window.zoom_window());
+            cx.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+            let _ = cx.update(|window, _| window.zoom_window());
+        })
+        .detach();
 }
 
 /// When the todo file last changed, if it exists.

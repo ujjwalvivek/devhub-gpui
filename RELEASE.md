@@ -1,14 +1,18 @@
-# DevHub 2.3.1
+# DevHub 2.3.2
 
-This update shares one todo list across machines. The 2.3.0 notes follow.
+This update fixes the blank window on NVIDIA under Wayland. The 2.3.1 and 2.3.0 notes follow.
 
 ## Highlights
+
+### 2.3.2
+
+- On Linux with NVIDIA under Wayland, the window no longer stays blank and unclickable after opening: GPUI 0.2.2 presented only its first frame there until the window was resized, so the app maximizes and restores its window once, right after it opens. Set `DEVHUB_RESIZE_NUDGE=0` to turn this off, or `1` to use it on other GPUs.
 
 ### 2.3.1
 
 - Todos shared across machines: set `todo_host` in `config.toml` to an SSH host (for example `"datacenter"`) and the app reads and saves its todos there, through that host's `devhub-mcp`. Loads and saves run in the background; an open panel re-checks every 10 seconds. Deleting stays possible from the app only, never through the MCP tools.
 - Todos for folders without a git remote are keyed by machine name and path, so every machine names the same folder the same way.
-- `DEVHUB_GUI_BACKEND=x11` starts the app on X11 (XWayland) instead of Wayland. Known issue on NVIDIA under niri: on Wayland the window can stay blank and unclickable until it is resized once.
+- `DEVHUB_GUI_BACKEND=x11` starts the app on X11 (XWayland) instead of Wayland.
 
 ### 2.3.0
 
@@ -73,7 +77,7 @@ There are two ways to connect DevHub to your editor:
 Packaged stdio commands are:
 
 - Windows: `C:\Users\<you>\AppData\Local\Programs\DevHub\devhub-mcp.exe`
-- Linux: `/path/to/DevHub-2.3.1-x86_64.AppImage` with
+- Linux: `/path/to/DevHub-2.3.2-x86_64.AppImage` with
   `"args": ["--mcp-stdio"]`
 - macOS: `/Applications/DevHub MCP.app/Contents/MacOS/devhub-mcp`
 
@@ -100,7 +104,7 @@ Description=DevHub MCP over HTTP
 After=network-online.target
 
 [Service]
-ExecStart=/path/to/DevHub-2.3.1-x86_64.AppImage --mcp-http
+ExecStart=/path/to/DevHub-2.3.2-x86_64.AppImage --mcp-http
 Restart=on-failure
 RestartSec=10
 
@@ -118,9 +122,9 @@ Per-repository todos in the todo panel and through MCP (`list_todos`, `add_todo`
 
 ## Artifacts
 
-- Windows x64: `DevHub-Setup-2.3.1-x64.exe`
-- Linux x64: `DevHub-2.3.1-x86_64.AppImage`
-- macOS Apple Silicon: `DevHub-2.3.1-arm64.dmg`
+- Windows x64: `DevHub-Setup-2.3.2-x64.exe`
+- Linux x64: `DevHub-2.3.2-x86_64.AppImage`
+- macOS Apple Silicon: `DevHub-2.3.2-arm64.dmg`
 
 Every package contains both executable identities, `README.md`, `RELEASE.md`, and `LICENSE`. Platform integration remains native and small:
 

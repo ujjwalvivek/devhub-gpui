@@ -34,7 +34,7 @@ investments or explicit platform boundaries.
 
 ## Status
 
-- Current stage: DevHub-GPUI v2.3.1: project hub with Git, terminal, command
+- Current stage: DevHub-GPUI v2.3.2: project hub with Git, terminal, command
   palette, IDE detection, MCP project intelligence, and todo list
   - Git integration: branch picker, unified diffs, commit history, commit box,
     commit graph, staged/unstaged file actions, Fetch, Push
@@ -234,6 +234,11 @@ investments or explicit platform boundaries.
   `--mcp-http`) serves the existing HTTP endpoint without the GUI, reusing the
   saved port and token. Observed need: after every reboot the agents on two
   machines lost DevHub's MCP until someone opened the app and toggled the switch.
+- V2.3.2 on 2026-12-04: on NVIDIA under Wayland the window maximizes and
+  restores itself 100 ms after opening (40 ms maximized), which makes GPUI
+  0.2.2 present again; it must be the compositor's resize, because an app-side
+  resize sets the window geometry without the shadow inset and niri then
+  borders the transparent shadow area. `DEVHUB_RESIZE_NUDGE` overrides.
 - V2.3.1 on 2026-12-04: shared todos; X11 only on request (`DEVHUB_GUI_BACKEND=x11`): restarting on X11 by default under NVIDIA left the window invisible under xwayland-satellite on niri, so it was reverted the same day. The Wayland blank-until-resize issue on NVIDIA stays open.
 - Shared todos on 2026-12-04 (v2.3.1): `todo_host` makes the app keep its
   todos on one machine over SSH, through `devhub-mcp --todos-get` and
@@ -2332,7 +2337,7 @@ child process, and no release claim unsupported by validation.
 
 ## Next action
 
-Close v2.3.1 with the full static gate, a real scan checking copy comparisons
+Close v2.3.2 with the full static gate, a real scan checking copy comparisons
 against git, an MCP round trip of add_todo and update_todo over HTTP, and a
 native check of the copies panel on Linux.
 After release, continue defect-only maintenance. P1 and P2 items remain
