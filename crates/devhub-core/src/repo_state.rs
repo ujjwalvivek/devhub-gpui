@@ -426,6 +426,7 @@ pub fn retain_owned_projects(projects: &mut Vec<Project>, owners: &[String]) {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::process::Command;
 
     #[test]
@@ -513,6 +514,7 @@ mod tests {
         assert_eq!(all.len(), 1);
     }
 
+    #[cfg(unix)]
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
             .arg("-C")
