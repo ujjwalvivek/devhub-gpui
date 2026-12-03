@@ -52,6 +52,85 @@ pub struct GitState {
     /// Set when git could not report on the repository.
     #[serde(default)]
     pub error: Option<String>,
+    /// Full commit id of HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_oid: Option<String>,
+    /// Full commit id of the upstream branch as of the last fetch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_oid: Option<String>,
+    /// When the repository last fetched (FETCH_HEAD's time), unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<u64>,
+    /// How this copy compares with the main copy of its repository, set by
+    /// the scan for copies that are not the main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vs_main: Option<CopyComparison>,
+}
+
+/// One copy measured against the main copy of the same repository, the way
+/// GitHub compares branches: commits this copy has that the main copy lacks
+/// (ahead) and the other way round (behind).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyComparison {
+    /// The main copy's id (as `list_projects` gives it).
+    pub main_id: String,
+    /// `None` when neither repository holds the other's commit, so git cannot
+    /// count; the copies then differ by an unknown amount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u32>,
+}
+
+impl CopyComparison {
+    /// GitHub's wording: `1 commit ahead of, 3 commits behind main`,
+    /// `3 commits behind main`, `same commit as main`.
+    pub fn describe(&self, main_label: &str) -> String {
+        match (self.ahead, self.behind) {
+            (Some(0), Some(0)) => format!("same commit as {main_label}"),
+            (Some(ahead), Some(0)) => {
+                format!("{ahead} {} ahead of {main_label}", plural(ahead, "commit"))
+            }
+            (Some(0), Some(behind)) => {
+                format!("{behind} {} behind {main_label}", plural(behind, "commit"))
+            }
+            (Some(ahead), Some(behind)) => format!(
+                "{ahead} {} ahead of, {behind} {} behind {main_label}",
+                plural(ahead, "commit"),
+                plural(behind, "commit")
+            ),
+            _ => format!(
+                "differs from {main_label} (git cannot count: neither has the other's commit)"
+            ),
+        }
+    }
+}
+
+fn plural(count: u32, word: &str) -> String {
+    if count == 1 {
+        word.to_string()
+    } else {
+        format!("{word}s")
+    }
+}
+
+/// `5 minutes ago`, `3 hours ago`, `15 days ago`.
+pub fn relative_age(now: u64, then: u64) -> String {
+    let elapsed = now.saturating_sub(then);
+    let (count, unit) = match elapsed {
+        0..=59 => return "just now".into(),
+        60..=3_599 => (elapsed / 60, "minute"),
+        3_600..=86_399 => (elapsed / 3_600, "hour"),
+        _ => (elapsed / 86_400, "day"),
+    };
+    format!(
+        "{count} {} ago",
+        if count == 1 {
+            unit.to_string()
+        } else {
+            format!("{unit}s")
+        }
+    )
 }
 
 impl GitState {
@@ -85,10 +164,14 @@ impl GitState {
                 if self.behind > 0 {
                     sync.push(format!("behind {}", self.behind));
                 }
+                let fetched = match self.fetched_at {
+                    Some(at) => format!("fetched {}", relative_age(now, at)),
+                    None => "not fetched since clone".into(),
+                };
                 if sync.is_empty() {
-                    parts.push(format!("in sync with {upstream}"));
+                    parts.push(format!("in sync with {upstream} ({fetched})"));
                 } else {
-                    parts.push(format!("{} of {upstream}", sync.join(", ")));
+                    parts.push(format!("{} of {upstream} ({fetched})", sync.join(", ")));
                 }
             }
             None if self.branch.is_some() => parts.push("no upstream".into()),
@@ -144,6 +227,7 @@ impl GitState {
         for line in status.lines() {
             if let Some(oid) = line.strip_prefix("# branch.oid ") {
                 state.head = (oid != "(initial)").then(|| short_id(oid));
+                state.head_oid = (oid != "(initial)").then(|| oid.to_string());
             } else if let Some(head) = line.strip_prefix("# branch.head ") {
                 if head == "(detached)" {
                     state.detached = true;
@@ -198,6 +282,8 @@ impl GitState {
         let stashes = next_count();
         let operation = fields.next().filter(|value| !value.is_empty());
         let last_commit = fields.next().and_then(|value| value.parse().ok());
+        let upstream_oid = fields.next().filter(|value| !value.is_empty());
+        let fetched_at = fields.next().and_then(|value| value.parse().ok());
         Some(Self {
             branch: (!head.is_empty() && head != "(detached)").then(|| head.to_string()),
             detached: head == "(detached)",
@@ -214,6 +300,10 @@ impl GitState {
             operation: operation.map(str::to_string),
             last_commit,
             error: None,
+            head_oid: (!oid.is_empty() && oid != "(initial)").then(|| oid.to_string()),
+            upstream_oid: upstream_oid.map(str::to_string),
+            fetched_at,
+            vs_main: None,
         })
     }
 
@@ -223,6 +313,11 @@ impl GitState {
         self.stashes = std::fs::read_to_string(git_dir.join("logs").join("refs").join("stash"))
             .map(|log| log.lines().filter(|line| !line.is_empty()).count() as u32)
             .unwrap_or_default();
+        self.fetched_at = std::fs::metadata(git_dir.join("FETCH_HEAD"))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs());
     }
 }
 
@@ -254,7 +349,8 @@ fn operation_in_progress(git_dir: &Path) -> Option<&'static str> {
 
 /// Shell function for the SSH scan: `repo_state DIR` prints, each after a tab,
 /// oid, branch, upstream, ahead, behind, changed, staged, unstaged, untracked,
-/// conflicted, stashes, operation, last commit time. Git ref names cannot hold
+/// conflicted, stashes, operation, last commit time, upstream commit, last
+/// fetch time. Git ref names cannot hold
 /// tabs, so the fields stay separable. On failure it prints `!status` alone.
 pub(crate) const REMOTE_REPO_STATE_FUNCTION: &str = r#"repo_state() {
     d="$1"
@@ -276,11 +372,13 @@ pub(crate) const REMOTE_REPO_STATE_FUNCTION: &str = r#"repo_state() {
     elif [ -f "$gd/BISECT_LOG" ]; then
         op=bisect
     fi
+    upoid="$(git -C "$d" rev-parse -q --verify '@{upstream}' 2>/dev/null)"
+    fetched="$(stat -c %Y "$gd/FETCH_HEAD" 2>/dev/null)"
     stashes=0
     if [ -f "$gd/logs/refs/stash" ]; then
         stashes="$(grep -c . "$gd/logs/refs/stash" 2>/dev/null || echo 0)"
     fi
-    printf '%s\n' "$st" | awk -v op="$op" -v stashes="$stashes" -v last="$last" '
+    printf '%s\n' "$st" | awk -v op="$op" -v stashes="$stashes" -v last="$last" -v upoid="$upoid" -v fetched="$fetched" '
         /^# branch\.oid / { oid = $3 }
         /^# branch\.head / { head = $3 }
         /^# branch\.upstream / { up = $3 }
@@ -289,7 +387,7 @@ pub(crate) const REMOTE_REPO_STATE_FUNCTION: &str = r#"repo_state() {
         /^u / { n++; c++ }
         /^\? / { n++; t++ }
         END {
-            printf "\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s", oid, head, up, a + 0, b + 0, n, s, u, t, c, stashes, op, last
+            printf "\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s", oid, head, up, a + 0, b + 0, n, s, u, t, c, stashes, op, last, upoid, fetched
         }'
 }
 "#;
@@ -313,6 +411,16 @@ pub(crate) fn local_git_state(dir: &Path, cancellation: &CancellationToken) -> G
         if !git_dir.is_empty() {
             state.read_git_dir(Path::new(&git_dir));
         }
+    }
+    if state.upstream.is_some() {
+        state.upstream_oid = crate::git::run_local_git_in(
+            dir,
+            &["rev-parse", "-q", "--verify", "@{upstream}"],
+            cancellation,
+        )
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output).trim().to_string())
+        .filter(|oid| !oid.is_empty());
     }
     if state.head.is_some() {
         state.last_commit =
@@ -616,12 +724,43 @@ mod tests {
         let state = GitState {
             stashes: 1,
             last_commit: Some(1_000_000 - 4 * 86_400),
+            fetched_at: Some(1_000_000 - 2 * 3_600),
             ..state
         };
         assert_eq!(
             state.describe(1_000_000),
-            "main, ahead 2 of origin/main, 2 changed (1 staged, 1 untracked), 1 stash, last commit 4 days ago"
+            "main, ahead 2 of origin/main (fetched 2 hours ago), 2 changed (1 staged, 1 untracked), 1 stash, last commit 4 days ago"
         );
+        let never = GitState {
+            fetched_at: None,
+            ..state
+        };
+        assert!(never
+            .describe(1_000_000)
+            .contains("(not fetched since clone)"));
+
+        let behind = CopyComparison {
+            main_id: "m".into(),
+            ahead: Some(1),
+            behind: Some(3),
+        };
+        assert_eq!(
+            behind.describe("main copy"),
+            "1 commit ahead of, 3 commits behind main copy"
+        );
+        let ahead = CopyComparison {
+            ahead: Some(2),
+            behind: Some(0),
+            ..behind.clone()
+        };
+        assert_eq!(ahead.describe("main copy"), "2 commits ahead of main copy");
+        let same = CopyComparison {
+            ahead: Some(0),
+            behind: Some(0),
+            ..behind.clone()
+        };
+        assert_eq!(same.describe("main copy"), "same commit as main copy");
+        assert_eq!(relative_age(10_000, 10_000 - 61), "1 minute ago");
         let clean = GitState::from_porcelain_v2("# branch.oid 0123456789\n# branch.head main\n");
         assert_eq!(clean.describe(0), "main, no upstream, clean");
     }

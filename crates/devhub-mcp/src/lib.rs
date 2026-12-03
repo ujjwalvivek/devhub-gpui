@@ -3,16 +3,48 @@ pub mod http;
 use std::time::Instant;
 
 use devhub_core::{
-    append_activity, todo_key, tool_git_diff_cancellable, tool_git_log_cancellable,
-    tool_git_status_cancellable, tool_list_projects, tool_list_todos, tool_list_tree_cancellable,
-    tool_project_overview_cancellable, tool_read_file_cancellable, tool_search_content_cancellable,
-    ActivityEntry, CancellationToken, Project, ToolContext,
+    append_activity, todo_key, tool_add_todo, tool_git_diff_cancellable, tool_git_log_cancellable,
+    tool_git_status_cancellable, tool_list_projects_query, tool_list_todos,
+    tool_list_tree_cancellable, tool_project_overview_cancellable, tool_read_file_cancellable,
+    tool_search_content_cancellable, tool_update_todo, ActivityEntry, CancellationToken,
+    CatalogQuery, Project, ToolContext,
 };
 use rmcp::{
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerInfo},
     schemars, tool, tool_handler, tool_router, ErrorData, ServerHandler,
 };
+
+#[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
+struct ListQuery {
+    /// "compact" (default): one line per repository. "full": every field of
+    /// every copy.
+    detail: Option<String>,
+    /// Only repositories whose name, path, host, type or git remote (of any
+    /// copy) contains this text, case-insensitive.
+    query: Option<String>,
+    /// Only repositories where some copy has uncommitted changes, unpushed
+    /// commits, stashes or an unfinished merge or rebase.
+    changed_only: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct AddTodo {
+    project: String,
+    /// The todo's text.
+    text: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct UpdateTodo {
+    project: String,
+    /// The todo's id from list_todos.
+    id: String,
+    /// New text, if changing it.
+    text: Option<String>,
+    /// Mark done (true) or open again (false).
+    done: Option<bool>,
+}
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct ProjectQuery {
@@ -61,17 +93,26 @@ pub struct DevHubMcp;
 #[tool_router]
 impl DevHubMcp {
     #[tool(
-        description = "List all projects in the DevHub catalog, one entry per repository: name, path, source (local or SSH host), type, git remote, markers, git state at scan time (branch, ahead/behind, changed files, stashes, last commit), pinned state, last-modified, and open todo counts. A repository found in several places is listed once, as its copy with the newest commit; the others are under copies, each with its own id, path and git state. Answered from the local catalog cache; catalog_as_of (epoch seconds) stamps its freshness."
+        description = "List the DevHub catalog, one entry per repository. A repository found in several places (copies) is listed once, as its copy with the newest commit. Compact by default: id, name, source (local or SSH host), type, a one-line git state from the last scan (branch, ahead/behind, changed files, stashes, last commit, last fetch), copy count, ids of copies with local work, pinned, open todos. detail \"full\" adds path, remote, markers and every copy with its own git state and comparison to the main copy. Filter with query (text in any copy's name, path, host, type or remote) and changed_only. Answered from the local catalog cache; catalog_as_of (epoch seconds) stamps its freshness."
     )]
     async fn list_projects(
         &self,
+        Parameters(query): Parameters<ListQuery>,
         request_cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
+        let catalog_query = CatalogQuery {
+            full: query
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.trim().eq_ignore_ascii_case("full")),
+            query: query.query,
+            changed_only: query.changed_only.unwrap_or(false),
+        };
         run(
             "list_projects",
             None,
             request_cancellation,
-            move |context, _, _| Ok(tool_list_projects(context)),
+            move |context, _, _| Ok(tool_list_projects_query(context, &catalog_query)),
         )
         .await
     }
@@ -225,7 +266,50 @@ impl DevHubMcp {
     }
 
     #[tool(
-        description = "List the user's DevHub todo items for a project (pre-handoff notes kept in DevHub). Instant, local."
+        description = "Add a todo to a project's DevHub list (shared by every copy of a repository; shown in DevHub's todo panel). Returns the new item with its id. Todos are never deleted through MCP: mark finished ones done with update_todo, so the list keeps a history of the work."
+    )]
+    async fn add_todo(
+        &self,
+        Parameters(query): Parameters<AddTodo>,
+        request_cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        let text = query.text;
+        run(
+            "add_todo",
+            Some(query.project),
+            request_cancellation,
+            move |_, project, _| tool_add_todo(expect_project(project)?, &text),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Update a todo in a project's DevHub list by id (from list_todos): change its text and/or mark it done or open. Done items keep when they were finished. Returns the updated item."
+    )]
+    async fn update_todo(
+        &self,
+        Parameters(query): Parameters<UpdateTodo>,
+        request_cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        let UpdateTodo {
+            project,
+            id,
+            text,
+            done,
+        } = query;
+        run(
+            "update_todo",
+            Some(project),
+            request_cancellation,
+            move |_, project, _| {
+                tool_update_todo(expect_project(project)?, &id, text.as_deref(), done)
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "List the user's DevHub todo items for a project: id, text, done, when added and when finished. Shared by every copy of a repository. Instant, local."
     )]
     async fn list_todos(
         &self,
@@ -250,7 +334,8 @@ impl ServerHandler for DevHubMcp {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
         info.instructions = Some(
-            "DevHub read-only project intelligence. Every tool is read-only and bounded. \
+            "DevHub project intelligence. Every tool is read-only and bounded except \
+             add_todo and update_todo, which only change DevHub's own todo list. \
              Call list_projects to discover the catalog, then pass a project name or path \
              to the other tools. A name picks a repository's main copy (newest commit); \
              pass a copy's id or path to read another copy. SSH-backed tools perform live remote reads and can take \

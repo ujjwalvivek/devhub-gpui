@@ -986,7 +986,17 @@ impl TerminalPanel {
                 return Err(format!("Project folder is unavailable: {}", cwd.display()));
             }
         }
-        let (mut command, shell) = launch.command()?;
+        let (command, shell) = launch.command()?;
+        Self::spawn_command(command, shell, cols, rows)
+    }
+
+    /// Starts `command` on a new PTY of the given size.
+    fn spawn_command(
+        mut command: CommandBuilder,
+        shell: String,
+        cols: usize,
+        rows: usize,
+    ) -> Result<(TerminalProcess, String), String> {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         let pty_system = native_pty_system();
@@ -1277,7 +1287,9 @@ impl Focusable for TerminalPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{terminal_input_bytes, TerminalLaunch, TerminalPanel, TerminalState};
+    #[cfg(not(unix))]
+    use super::TerminalLaunch;
+    use super::{terminal_input_bytes, TerminalPanel, TerminalState};
     use gpui::{Hsla, Keystroke};
     use std::io::{Read, Write};
 
@@ -1364,12 +1376,21 @@ mod tests {
 
     #[test]
     fn local_pty_accepts_input_and_returns_output() {
-        let launch = TerminalLaunch::Local {
-            cwd: std::env::current_dir().expect("current directory should be available"),
+        let cwd = std::env::current_dir().expect("current directory should be available");
+        // On Unix a plain /bin/sh without startup files, so the test checks
+        // DevHub's PTY handling and not the machine's shell prompt.
+        #[cfg(unix)]
+        let spawned = {
+            let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+            command.cwd(&cwd);
+            command.env("ENV", "");
+            command.env("PS1", "$ ");
+            TerminalPanel::spawn_command(command, "/bin/sh".into(), 80, 24)
         };
+        #[cfg(not(unix))]
+        let spawned = TerminalPanel::spawn_process(&TerminalLaunch::Local { cwd }, 80, 24);
         let ((mut reader, mut writer, master, mut child), shell) =
-            TerminalPanel::spawn_process(&launch, 80, 24)
-                .unwrap_or_else(|error| panic!("failed to start {error}"));
+            spawned.unwrap_or_else(|error| panic!("failed to start {error}"));
         let (output_tx, output_rx) = std::sync::mpsc::sync_channel(256);
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];

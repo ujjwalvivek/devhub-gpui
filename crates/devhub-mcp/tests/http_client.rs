@@ -16,7 +16,8 @@ use rmcp::{
 };
 
 const STATE_DIR_ENV: &str = "DEVHUB_GPUI_STATE_DIR";
-const TOOL_NAMES: [&str; 9] = [
+const TOOL_NAMES: [&str; 11] = [
+    "add_todo",
     "git_diff",
     "git_log",
     "git_status",
@@ -26,6 +27,7 @@ const TOOL_NAMES: [&str; 9] = [
     "project_overview",
     "read_file",
     "search_content",
+    "update_todo",
 ];
 
 struct Fixture {
@@ -155,12 +157,21 @@ async fn real_client_calls_all_tools_repeatedly_and_reconnects() {
         ("git_diff", serde_json::json!({"project": "fixture"})),
         ("git_log", serde_json::json!({"project": "fixture"})),
         ("list_todos", serde_json::json!({"project": "fixture"})),
+        (
+            "add_todo",
+            serde_json::json!({"project": "fixture", "text": "added over MCP"}),
+        ),
     ];
 
-    client
+    let listing = client
         .call_tool(CallToolRequestParams::new("list_projects"))
         .await
         .expect("call list_projects");
+    assert_ne!(
+        listing.is_error,
+        Some(true),
+        "list_projects without arguments returned a tool error"
+    );
     for (name, value) in calls {
         let arguments = serde_json::from_value(value).expect("object arguments");
         let result = client
@@ -174,6 +185,46 @@ async fn real_client_calls_all_tools_repeatedly_and_reconnects() {
             .await
             .unwrap_or_else(|error| panic!("transport closed after {name}: {error}"));
     }
+
+    // The todo added above can be found by id and marked done.
+    let arguments = |value: serde_json::Value| serde_json::from_value(value).expect("arguments");
+    let todos = client
+        .call_tool(
+            CallToolRequestParams::new("list_todos")
+                .with_arguments(arguments(serde_json::json!({"project": "fixture"}))),
+        )
+        .await
+        .expect("call list_todos");
+    let todos: serde_json::Value =
+        serde_json::from_str(&todos.content[0].as_text().expect("text result").text)
+            .expect("todos are JSON");
+    let id = todos
+        .as_array()
+        .expect("todo list")
+        .iter()
+        .find(|item| item["text"] == "added over MCP")
+        .expect("added todo is listed")["id"]
+        .as_str()
+        .expect("todo id")
+        .to_string();
+    let updated = client
+        .call_tool(
+            CallToolRequestParams::new("update_todo").with_arguments(arguments(
+                serde_json::json!({"project": "fixture", "id": id, "done": true}),
+            )),
+        )
+        .await
+        .expect("call update_todo");
+    assert_ne!(
+        updated.is_error,
+        Some(true),
+        "update_todo returned a tool error"
+    );
+    let updated: serde_json::Value =
+        serde_json::from_str(&updated.content[0].as_text().expect("text result").text)
+            .expect("updated todo is JSON");
+    assert_eq!(updated["done"], true);
+    assert!(updated["done_at"].is_u64());
 
     client.cancel().await.expect("close first MCP client");
 

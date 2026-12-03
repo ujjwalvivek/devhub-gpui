@@ -34,7 +34,7 @@ investments or explicit platform boundaries.
 
 ## Status
 
-- Current stage: DevHub-GPUI v2.2.0: project hub with Git, terminal, command
+- Current stage: DevHub-GPUI v2.3.0: project hub with Git, terminal, command
   palette, IDE detection, MCP project intelligence, and todo list
   - Git integration: branch picker, unified diffs, commit history, commit box,
     commit graph, staged/unstaged file actions, Fetch, Push
@@ -234,6 +234,15 @@ investments or explicit platform boundaries.
   `--mcp-http`) serves the existing HTTP endpoint without the GUI, reusing the
   saved port and token. Observed need: after every reboot the agents on two
   machines lost DevHub's MCP until someone opened the app and toggled the switch.
+- V2.3.0 on 2026-12-04: copies compared with the main copy in commits ahead and
+  behind (counted with git rev-list in a repository holding both commits; one
+  SSH call per host) and last fetch time on every git line; compact
+  `list_projects` by default with `detail`, `query` and `changed_only`; MCP
+  `add_todo` and `update_todo` (no delete by design), todo ids and dates, todos
+  keyed by repository, panel saves merged with agent changes under one lock;
+  hermetic PTY test; brief retry on a busy write lock. Observed need: "in sync"
+  hid a copy 43 commits behind because it had not fetched for 14 days, and the
+  full catalog was too large for an agent to read in one call.
 - V2.2.0 catalog cleanup on 2026-12-03: one entry per repository across copies
   (grouped by normalised git remote, newest commit wins, then
   `preferred_sources`, then the copy without uncommitted changes); per-repository
@@ -2317,9 +2326,9 @@ child process, and no release claim unsupported by validation.
 
 ## Next action
 
-Close v2.2.0 with the full static gate, a scan of the real catalog compared
-against the inventory taken before the change, and a native check of the
-grouped list and copies panel on Linux.
+Close v2.3.0 with the full static gate, a real scan checking copy comparisons
+against git, an MCP round trip of add_todo and update_todo over HTTP, and a
+native check of the copies panel on Linux.
 After release, continue defect-only maintenance. P1 and P2 items remain
 trigger-only; a new feature must satisfy Feature Admission with observed
 evidence before implementation.

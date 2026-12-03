@@ -84,7 +84,8 @@ impl TodoPanel {
         let Some(item) = self.items.get_mut(index) else {
             return;
         };
-        item.done = !item.done;
+        let done = !item.done;
+        item.set_done(done);
         cx.emit(TodosChanged(self.items.clone()));
         cx.notify();
     }

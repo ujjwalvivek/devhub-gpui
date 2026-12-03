@@ -1,47 +1,38 @@
-# DevHub 2.2.0
+# DevHub 2.3.0
 
-This update cleans up the project list: each repository appears once, other people's repositories can be left out, and every repository shows its git state.
+This update gives agents a smaller project list and a way to keep todos, and shows how far each copy of a repository is from the main one.
 
 ## Highlights
 
-### One entry per repository
+### Copies compared like GitHub branches
 
-- Copies of the same repository (same git remote, whether cloned over https, http or ssh) are listed once. The copy with the newest commit is the main one; the overview lists every copy with its own git state, and clicking one opens it.
-- `preferred_sources` in `config.toml` breaks ties between copies with the same newest commit: `local`, an SSH host's name, or a folder whose copies win, first listed first. Without it local copies come first. After that, a copy without uncommitted changes wins over one with old changes.
-- MCP: `list_projects` returns one entry per repository with the other copies under `copies`. A project name resolves to the main copy; a copy's id or path reads that copy.
+- Each copy that is not a repository's main copy is measured against it: `1 commit ahead of, 3 commits behind` the main copy, or `same commit as` it. Git counts in a repository that holds both commits (the main copy's first, then the copy's own), locally or in one SSH call per host. When neither holds the other's commit, the copy is reported as different without a count.
+- Every git line says when the copy last fetched: `in sync with origin/main (fetched 14 days ago)`, so an old "in sync" is visible as old.
+- The overview's copies panel shows the comparison first and marks copies that differ.
 
-### Git state in the list
+### Compact `list_projects`
 
-- Every scan records each repository's branch, upstream, commits ahead and behind, changed files (staged, unstaged, untracked, conflicted), stashes, a merge, rebase, cherry-pick, revert or bisect in progress, and the last commit time. SSH hosts are read in the same scan, without one connection per repository.
-- The project list marks changed files, ahead and behind, conflicts and detached HEADs; the overview shows a one-line summary. `list_projects` carries the same line as `git`. Ahead and behind compare with each copy's last fetch.
+- `list_projects` is compact by default: one entry per repository with id, name, source, type, one git line, copy count, copies with local work, pinned and open todos. About 27,000 characters for 92 repositories instead of about 70,000.
+- `detail: "full"` returns every field and every copy, with each copy's comparison to the main copy (`vs_main`). `query` filters by text in any copy's name, path, host, type or remote; `changed_only` keeps repositories where some copy has uncommitted changes, unpushed commits, stashes or an unfinished merge or rebase.
 
-### Open in hx
+### Todos from agents
 
-- A titlebar button opens the project in hx (Helix) in a new terminal window. Local projects start in the project folder; SSH projects run `ssh -t` to the host and start hx there in a login shell. The terminal is `terminal` from `config.toml`, else `$TERMINAL`, else the first of Ghostty, kitty, WezTerm, foot, Alacritty, Konsole, GNOME Terminal, Xfce Terminal or xterm on PATH.
+- New MCP tools `add_todo` and `update_todo` (change text, mark done or open). There is no delete through MCP: finished items stay, marked done, as a history of the work.
+- Todos have ids and keep when they were added and finished. A repository's todos are shared by all its copies.
+- The todo panel picks up items added by agents while it is open, and saving from the panel never drops them.
 
-### List, pickers and badges
+### Fixes
 
-- Project rows show the name, then badges for git state, copies and type in fixed columns. The project picker shows the same badges with each repository's host and path; the branch picker lists the current branch first, then by latest commit, with upstream state (ahead, behind, gone, local), commit age and the last commit's subject.
-- Long names and paths end in an ellipsis instead of being cut off.
-
-### Only your repositories
-
-- `remote_owners` in `config.toml` lists the remote owners to show; clones of other people's projects are left out, and folders without a remote always stay.
-
-### Scanner fixes
-
-- A repository above a scan root no longer hides it: a root inside a parent repository's ignored folder (for example `~/Projects/_Engine` when `~/Projects` ignores `_Engine/`) used to lose every repository in it while their subfolders were listed.
-- SSH scans stop at the first project folder, as local scans do, so a workspace no longer turns into one entry per crate or package.
-- A root that is only a git repository is listed and searched inside; overlapping roots no longer list a folder twice.
-- New markers: `pubspec.yaml` (Dart and Flutter) and `*.csproj` (.NET). A repository whose build file sits one folder down takes its type from it.
+- The terminal test runs a plain `/bin/sh`, so it no longer depends on the machine's shell and prompt.
+- Saving settings, the catalog or todos waits briefly for a busy lock instead of failing at once when two writers meet.
 
 ### DevHub MCP Server (`devhub-mcp`)
 
-A read-only MCP server exposes your DevHub catalog as AI-editor tools. The in-app server listens on `127.0.0.1:47821`, requires bearer authentication, and provides 9 tools:
+An MCP server exposes your DevHub catalog as AI-editor tools. Every tool is read-only except `add_todo` and `update_todo`, which only change DevHub's todo list. The in-app server listens on `127.0.0.1:47821`, requires bearer authentication, and provides 11 tools:
 
 | Tool               | Description                                                |
 | ------------------ | ---------------------------------------------------------- |
-| `list_projects`    | Catalog of all projects with metadata                      |
+| `list_projects`    | Catalog, one entry per repository; compact, full, filtered |
 | `project_overview` | README, layout, git state, recent commit, todos            |
 | `list_tree`        | Gitignore-aware file tree (depth/hidden controls)          |
 | `read_file`        | Read line ranges of text files with editor-navigable paths |
@@ -49,7 +40,9 @@ A read-only MCP server exposes your DevHub catalog as AI-editor tools. The in-ap
 | `git_status`       | Live branch, upstream, ahead/behind, changed-file stats    |
 | `git_diff`         | Unified diffs, optionally filtered by path                 |
 | `git_log`          | Commit history pages                                       |
-| `list_todos`       | Per-project DevHub todo items                              |
+| `list_todos`       | Per-project DevHub todo items with ids and dates           |
+| `add_todo`         | Add a todo to a project's list                             |
+| `update_todo`      | Change a todo's text or mark it done or open, by id        |
 
 #### How to Use
 
@@ -72,7 +65,7 @@ There are two ways to connect DevHub to your editor:
 Packaged stdio commands are:
 
 - Windows: `C:\Users\<you>\AppData\Local\Programs\DevHub\devhub-mcp.exe`
-- Linux: `/path/to/DevHub-2.2.0-x86_64.AppImage` with
+- Linux: `/path/to/DevHub-2.3.0-x86_64.AppImage` with
   `"args": ["--mcp-stdio"]`
 - macOS: `/Applications/DevHub MCP.app/Contents/MacOS/devhub-mcp`
 
@@ -99,7 +92,7 @@ Description=DevHub MCP over HTTP
 After=network-online.target
 
 [Service]
-ExecStart=/path/to/DevHub-2.2.0-x86_64.AppImage --mcp-http
+ExecStart=/path/to/DevHub-2.3.0-x86_64.AppImage --mcp-http
 Restart=on-failure
 RestartSec=10
 
@@ -113,13 +106,13 @@ DevHub generates a 256-bit HTTP token on first start. Copy or regenerate it from
 
 ### Todo List
 
-Lightweight per-project todo tracking accessible via `devhub-mcp list_todos` and the in-editor todo panel.
+Per-repository todos in the todo panel and through MCP (`list_todos`, `add_todo`, `update_todo`). Items are never deleted through MCP; finished ones are marked done with the time.
 
 ## Artifacts
 
-- Windows x64: `DevHub-Setup-2.2.0-x64.exe`
-- Linux x64: `DevHub-2.2.0-x86_64.AppImage`
-- macOS Apple Silicon: `DevHub-2.2.0-arm64.dmg`
+- Windows x64: `DevHub-Setup-2.3.0-x64.exe`
+- Linux x64: `DevHub-2.3.0-x86_64.AppImage`
+- macOS Apple Silicon: `DevHub-2.3.0-arm64.dmg`
 
 Every package contains both executable identities, `README.md`, `RELEASE.md`, and `LICENSE`. Platform integration remains native and small:
 

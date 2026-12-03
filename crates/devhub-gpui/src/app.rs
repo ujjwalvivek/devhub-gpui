@@ -7,22 +7,22 @@ use crate::ui::{
     workbench_message,
 };
 use devhub_core::{
-    cache_path, generate_mcp_auth_token, git_branches_cancellable, git_commit_cancellable,
-    git_commit_diff_cancellable, git_diff_cancellable, git_discard_cancellable,
-    git_fetch_cancellable, git_log_cancellable, git_push_cancellable, git_remote_to_github_url,
-    git_stage_all_cancellable, git_stage_cancellable, git_status_cancellable,
-    git_status_summary_cancellable, git_switch_branch_cancellable, git_unstage_all_cancellable,
-    git_unstage_cancellable, group_copies, group_of_each, list_local_subdirs,
-    list_project_tree_cancellable, list_remote_subdirs_cancellable, load_projects_with_diagnostics,
-    load_todos, local_roots, open_project_in_zed, read_project_file_cancellable,
-    read_project_readme_cancellable, read_recent_activity, retain_owned_projects,
-    save_project_todos, save_projects_with_diagnostics, scan_directories_cancellable,
-    scan_remote_host_cancellable, search_project_content_cancellable, sort_projects, todo_key,
-    validate_remote_path, validate_ssh_host, ActivityEntry, AppearanceMode, CancellationToken,
-    CommitEntry, CommitFileChange, Config, CopyGroup, DirectoryEntry, FileEntry, GitBranch,
-    GitDiffKind, GitError, GitErrorKind, GitFileChange, GitOperationResult, GitStatus,
-    PersistenceEvent, PersistenceFailure, Project, ProjectLocator, RemoteHostConfig, SearchHit,
-    ThemeId, TodoItem, TreeListing, HISTORY_PAGE_SIZE,
+    cache_path, compare_copies, generate_mcp_auth_token, git_branches_cancellable,
+    git_commit_cancellable, git_commit_diff_cancellable, git_diff_cancellable,
+    git_discard_cancellable, git_fetch_cancellable, git_log_cancellable, git_push_cancellable,
+    git_remote_to_github_url, git_stage_all_cancellable, git_stage_cancellable,
+    git_status_cancellable, git_status_summary_cancellable, git_switch_branch_cancellable,
+    git_unstage_all_cancellable, git_unstage_cancellable, group_copies, group_of_each,
+    list_local_subdirs, list_project_tree_cancellable, list_remote_subdirs_cancellable,
+    load_projects_with_diagnostics, load_todos, local_roots, open_project_in_zed,
+    read_project_file_cancellable, read_project_readme_cancellable, read_recent_activity,
+    retain_owned_projects, save_project_todos_merged, save_projects_with_diagnostics,
+    scan_directories_cancellable, scan_remote_host_cancellable, search_project_content_cancellable,
+    sort_projects, todo_store_key, todos_path, validate_remote_path, validate_ssh_host,
+    ActivityEntry, AppearanceMode, CancellationToken, CommitEntry, CommitFileChange, Config,
+    CopyGroup, DirectoryEntry, FileEntry, GitBranch, GitDiffKind, GitError, GitErrorKind,
+    GitFileChange, GitOperationResult, GitStatus, PersistenceEvent, PersistenceFailure, Project,
+    ProjectLocator, RemoteHostConfig, SearchHit, ThemeId, TodoItem, TreeListing, HISTORY_PAGE_SIZE,
 };
 use devhub_gpui::{
     detect_editors, filtered_commands, filtered_editors, filtered_project_indices, filtered_themes,
@@ -54,6 +54,8 @@ const MIN_TERMINAL_HEIGHT: f32 = 120.0;
 const GIT_WATCH_TICK: Duration = Duration::from_millis(100);
 const GIT_WATCH_QUIET_TICKS: usize = 2;
 const GIT_REMOTE_POLL_INTERVAL: Duration = Duration::from_millis(1_500);
+/// How often an open todo panel checks the todo file for changes from agents.
+const TODO_WATCH_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_RENDERED_DIFF_LINES: usize = 5_000;
 
 #[derive(Clone, Copy)]
@@ -179,6 +181,12 @@ struct DevHubLite {
     mcp_activity_entries: Vec<ActivityEntry>,
     todo_panel_visible: bool,
     todo_panel_entity: Option<Entity<TodoPanel>>,
+    /// Todo ids the panel has seen for the selected project, so a save keeps
+    /// items an agent added since and drops ones the user removed.
+    todo_known_ids: HashSet<String>,
+    /// Modification time of the todo file when the panel last read it.
+    todo_file_modified: Option<std::time::SystemTime>,
+    todo_watch_generation: u64,
     context_pane_visible: bool,
     tree_state: LoadState<TreeListing>,
     tree_generation: u64,
@@ -462,6 +470,9 @@ impl DevHubLite {
             mcp_activity_entries: Vec::new(),
             todo_panel_visible: false,
             todo_panel_entity: None,
+            todo_known_ids: HashSet::new(),
+            todo_file_modified: None,
+            todo_watch_generation: 0,
             context_pane_visible: true,
             tree_state: LoadState::Idle,
             tree_generation: 0,
@@ -817,6 +828,7 @@ impl DevHubLite {
         let generation = self.scan.begin();
         let max_depth = self.config.max_depth;
         let remote_owners = self.config.remote_owners.clone();
+        let preferred_sources = self.config.preferred_sources.clone();
         Self::cancel_token(&mut self.scan_cancellation);
         let cancellation = CancellationToken::new();
         self.scan_cancellation = Some(cancellation.clone());
@@ -846,6 +858,11 @@ impl DevHubLite {
                 return Err(errors.join(" | "));
             }
             retain_owned_projects(&mut projects, &remote_owners);
+            errors.extend(compare_copies(
+                &mut projects,
+                &preferred_sources,
+                &cancellation,
+            ));
             sort_projects(&mut projects);
             Ok((projects, errors))
         });
@@ -3795,6 +3812,7 @@ impl DevHubLite {
         }
         self.show_settings = false;
         self.todo_panel_visible = true;
+        self.watch_todo_file(cx);
         self.resize_target = None;
         cx.notify();
     }
@@ -3815,14 +3833,17 @@ impl DevHubLite {
     }
 
     fn load_todo_items(&mut self, project: &Project) -> Vec<TodoItem> {
+        self.todo_file_modified = todo_file_modified();
         match load_todos() {
             Ok(report) => {
                 self.persistence_history.record_events(report.events);
-                report
+                let items = report
                     .value
-                    .get(&todo_key(project))
+                    .get(&todo_store_key(project))
                     .cloned()
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                self.todo_known_ids = items.iter().map(|item| item.id.clone()).collect();
+                items
             }
             Err(error) => {
                 self.record_persistence_failure(error);
@@ -3835,11 +3856,48 @@ impl DevHubLite {
         let Some(project) = self.selected_project() else {
             return;
         };
-        match save_project_todos(&todo_key(project), items) {
-            Ok(report) => self.persistence_history.record_events(report.events),
+        let name = project.name.clone();
+        match save_project_todos_merged(&todo_store_key(project), items, &self.todo_known_ids) {
+            Ok(report) => {
+                self.persistence_history.record_events(report.events);
+                let saved = report.value;
+                self.todo_known_ids = saved.iter().map(|item| item.id.clone()).collect();
+                self.todo_file_modified = todo_file_modified();
+                // An agent added items since the panel loaded: show them.
+                if saved.as_slice() != items {
+                    if let Some(entity) = self.todo_panel_entity.as_ref() {
+                        entity.update(cx, |panel, cx| panel.set_project(name, saved, cx));
+                    }
+                }
+            }
             Err(error) => self.record_persistence_failure(error),
         }
         cx.notify();
+    }
+
+    /// While the todo panel is open, reloads it when the todo file changes on
+    /// disk (an agent added or finished a todo).
+    fn watch_todo_file(&mut self, cx: &mut Context<Self>) {
+        self.todo_watch_generation = self.todo_watch_generation.wrapping_add(1);
+        let generation = self.todo_watch_generation;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(TODO_WATCH_INTERVAL).await;
+            let active = this
+                .update(cx, |this, cx| {
+                    if this.todo_watch_generation != generation || !this.todo_panel_visible {
+                        return false;
+                    }
+                    if todo_file_modified() != this.todo_file_modified {
+                        this.refresh_todo_panel(cx);
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !active {
+                break;
+            }
+        })
+        .detach();
     }
 
     fn toggle_mcp_server(&mut self, cx: &mut Context<Self>) {
@@ -4297,11 +4355,30 @@ impl DevHubLite {
             let copy = &self.scan.projects[index];
             let current = index == selected;
             let main = index == group.primary();
+            // Copies other than the main one lead with how they compare to it.
             let state = copy
                 .git_state
                 .as_ref()
-                .map(|state| state.describe(now))
+                .map(|state| match state.vs_main.as_ref().filter(|_| !main) {
+                    Some(comparison) => {
+                        format!(
+                            "{} · {}",
+                            comparison.describe("main copy"),
+                            state.describe(now)
+                        )
+                    }
+                    None => state.describe(now),
+                })
                 .unwrap_or_else(|| "no git state".into());
+            // A copy on a different commit from the main copy stands out.
+            let differs = !main
+                && copy
+                    .git_state
+                    .as_ref()
+                    .and_then(|state| state.vs_main.as_ref())
+                    .is_some_and(|comparison| {
+                        (comparison.ahead, comparison.behind) != (Some(0), Some(0))
+                    });
             list = list.child(
                 div()
                     .id(("project-copy", index))
@@ -4343,7 +4420,11 @@ impl DevHubLite {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .text_color(theme.text_disabled)
+                            .text_color(if differs {
+                                theme.warning
+                            } else {
+                                theme.text_disabled
+                            })
                             .child(div().w_full().text_ellipsis().line_clamp(1).child(state)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -9553,4 +9634,11 @@ pub(crate) fn run() {
 
         cx.activate(true);
     });
+}
+
+/// When the todo file last changed, if it exists.
+fn todo_file_modified() -> Option<std::time::SystemTime> {
+    todos_path()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|metadata| metadata.modified().ok())
 }

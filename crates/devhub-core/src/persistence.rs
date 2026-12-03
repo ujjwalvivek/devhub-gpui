@@ -270,6 +270,29 @@ fn discover_temporary_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+/// Reads the live file, computes new contents from it and writes them, all
+/// while holding the write lock, so two writers cannot lose each other's
+/// changes. `compute` gets `None` when the file does not exist yet.
+pub(crate) fn update_recoverable(
+    path: &Path,
+    compute: impl FnOnce(Option<String>) -> Result<Vec<u8>, String>,
+) -> Result<(), PersistenceError> {
+    let parent = ensure_parent(path).map_err(PersistenceError::Other)?;
+    let _lock = WriteLock::acquire(path)?;
+    let current = match fs::read_to_string(path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(PersistenceError::Other(format!(
+                "reading {}: {error}",
+                path.display()
+            )))
+        }
+    };
+    let contents = compute(current).map_err(PersistenceError::Other)?;
+    write_recoverable_locked(path, parent, &contents, NO_FAULT).map_err(PersistenceError::Other)
+}
+
 fn write_recoverable_locked(
     path: &Path,
     parent: &Path,
@@ -359,6 +382,9 @@ struct WriteLock {
     _file: File,
 }
 
+/// How long a writer waits for a busy lock before reporting a conflict.
+const LOCK_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl WriteLock {
     fn acquire(path: &Path) -> Result<Self, PersistenceError> {
         let lock_path = path.with_extension("lock");
@@ -371,16 +397,29 @@ impl WriteLock {
             .map_err(|error| {
                 PersistenceError::Other(format!("opening {}: {error}", lock_path.display()))
             })?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(TryLockError::WouldBlock) => Err(PersistenceError::Conflict(format!(
-                "another process is writing {}; no file was modified",
-                path.display()
-            ))),
-            Err(TryLockError::Error(error)) => Err(PersistenceError::Other(format!(
-                "locking {}: {error}",
-                lock_path.display()
-            ))),
+        // A busy lock is retried briefly: the app and a headless scan can
+        // save at the same moment, and a child process being started
+        // elsewhere can hold a copy of the lock file until it execs.
+        let deadline = std::time::Instant::now() + LOCK_RETRY_WINDOW;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(PersistenceError::Conflict(format!(
+                        "another process is writing {}; no file was modified",
+                        path.display()
+                    )))
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(PersistenceError::Other(format!(
+                        "locking {}: {error}",
+                        lock_path.display()
+                    )))
+                }
+            }
         }
     }
 }

@@ -2,6 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::{add_project_todo, todo_store_key, update_project_todo};
 use crate::{
     cache_path, git_diff_cancellable, git_log_cancellable, git_status_cancellable, group_copies,
     group_of_each, list_project_tree_cancellable, load_projects, load_todos,
@@ -134,6 +135,7 @@ impl ToolContext {
                         .git_state
                         .as_ref()
                         .map(|state| state.describe(unix_now())),
+                    vs_main: vs_main_line(copy),
                 }
             })
             .collect();
@@ -147,7 +149,7 @@ impl ToolContext {
     }
 
     fn summary(&self, project: &Project) -> ProjectSummary {
-        let key = todo_key(project);
+        let key = todo_store_key(project);
         let todo_open = self
             .todos
             .get(&key)
@@ -168,11 +170,20 @@ impl ToolContext {
                 .git_state
                 .as_ref()
                 .map(|state| state.describe(unix_now())),
+            vs_main: vs_main_line(project),
             copies: Vec::new(),
             pinned: self.pinned.iter().any(|locator| locator.matches(project)),
             todo_open,
         }
     }
+}
+
+fn vs_main_line(project: &Project) -> Option<String> {
+    project
+        .git_state
+        .as_ref()
+        .and_then(|state| state.vs_main.as_ref())
+        .map(|comparison| comparison.describe(&comparison.main_id))
 }
 
 fn unix_now() -> u64 {
@@ -202,6 +213,10 @@ pub struct ProjectSummary {
     /// Git state when the catalog was last scanned, in one line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<String>,
+    /// For a copy that is not its repository's main copy: how it compares,
+    /// e.g. `3 commits behind local:/srv/mirror/app`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vs_main: Option<String>,
     /// Other copies of the same repository (same git remote) elsewhere. Pass a
     /// copy's id or path to the other tools to read that copy instead.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -219,6 +234,9 @@ pub struct CopySummary {
     pub main: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<String>,
+    /// For copies other than the main one, e.g. `3 commits behind local:/srv/mirror/app`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vs_main: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -333,6 +351,134 @@ pub struct GitLogResult {
     pub has_more_hint: bool,
 }
 
+/// What `list_projects` returns and which repositories it includes.
+#[derive(Debug, Clone, Default)]
+pub struct CatalogQuery {
+    /// Every field of every copy instead of one compact line per repository.
+    pub full: bool,
+    /// Case-insensitive text matched against any copy's name, path, host,
+    /// type or git remote.
+    pub query: Option<String>,
+    /// Only repositories where some copy has uncommitted changes, unpushed
+    /// commits, stashes or an unfinished operation.
+    pub changed_only: bool,
+}
+
+/// One repository in the compact catalog.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompactProject {
+    /// The main copy's id; pass it (or the name) to the other tools.
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    #[serde(rename = "type")]
+    pub project_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
+    /// How many copies of the repository the catalog holds, when more than one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copies: Option<usize>,
+    /// Ids of copies with local work (changes, unpushed commits, stashes).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub local_work_in: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub todo_open: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompactCatalog {
+    pub catalog_as_of: Option<u64>,
+    pub project_count: usize,
+    pub projects: Vec<CompactProject>,
+    /// How to get more: pass detail "full", or call project_overview.
+    pub note: &'static str,
+}
+
+/// `list_projects` output: compact by default, full on request.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum CatalogListing {
+    Compact(CompactCatalog),
+    Full(ProjectCatalog),
+}
+
+fn has_local_work(project: &Project) -> bool {
+    project.git_state.as_ref().is_some_and(|state| {
+        state.changed > 0
+            || state.ahead > 0
+            || state.stashes > 0
+            || state.conflicted > 0
+            || state.operation.is_some()
+    })
+}
+
+/// `list_projects` with filters and the compact or full shape.
+pub fn tool_list_projects_query(context: &ToolContext, query: &CatalogQuery) -> CatalogListing {
+    let needle = query
+        .query
+        .as_deref()
+        .map(|text| text.trim().to_lowercase())
+        .filter(|text| !text.is_empty());
+    let groups = context
+        .groups()
+        .into_iter()
+        .filter(|group| {
+            let copies = || group.copies.iter().map(|&index| &context.projects[index]);
+            needle
+                .as_deref()
+                .is_none_or(|needle| copies().any(|project| project.search_key.contains(needle)))
+                && (!query.changed_only || copies().any(has_local_work))
+        })
+        .collect::<Vec<_>>();
+    if query.full {
+        let projects = groups
+            .iter()
+            .map(|group| context.summary_with_copies(&context.projects[group.primary()]))
+            .collect::<Vec<_>>();
+        return CatalogListing::Full(ProjectCatalog {
+            catalog_as_of: context.catalog_as_of,
+            project_count: projects.len(),
+            projects,
+        });
+    }
+    let projects = groups
+        .iter()
+        .map(|group| {
+            let main = &context.projects[group.primary()];
+            let summary = context.summary_with_copies(main);
+            CompactProject {
+                id: summary.id,
+                name: summary.name,
+                source: summary.source,
+                project_type: summary.project_type,
+                git: summary.git,
+                copies: (group.copies.len() > 1).then_some(group.copies.len()),
+                local_work_in: group
+                    .copies
+                    .iter()
+                    .map(|&index| &context.projects[index])
+                    .filter(|project| has_local_work(project))
+                    .map(todo_key)
+                    .collect(),
+                pinned: summary.pinned,
+                todo_open: summary.todo_open,
+            }
+        })
+        .collect::<Vec<_>>();
+    CatalogListing::Compact(CompactCatalog {
+        catalog_as_of: context.catalog_as_of,
+        project_count: projects.len(),
+        projects,
+        note: "Compact view. Pass detail \"full\" for every field and every copy, or call project_overview for one project.",
+    })
+}
+
 /// One entry per repository: the main copy, with the others under `copies`.
 pub fn tool_list_projects(context: &ToolContext) -> ProjectCatalog {
     let projects = context
@@ -389,7 +535,7 @@ pub fn tool_project_overview_cancellable(
         .and_then(|commits| commits.into_iter().next());
     let todos = context
         .todos
-        .get(&todo_key(project))
+        .get(&todo_store_key(project))
         .cloned()
         .unwrap_or_default();
     Ok(ProjectOverview {
@@ -642,9 +788,24 @@ pub fn tool_git_log_cancellable(
 pub fn tool_list_todos(context: &ToolContext, project: &Project) -> Vec<TodoItem> {
     context
         .todos
-        .get(&todo_key(project))
+        .get(&todo_store_key(project))
         .cloned()
         .unwrap_or_default()
+}
+
+/// Adds a todo to the project's list (shared by every copy of a repository).
+pub fn tool_add_todo(project: &Project, text: &str) -> Result<TodoItem, String> {
+    add_project_todo(&todo_store_key(project), text)
+}
+
+/// Changes a todo's text and/or done state by id.
+pub fn tool_update_todo(
+    project: &Project,
+    id: &str,
+    text: Option<&str>,
+    done: Option<bool>,
+) -> Result<TodoItem, String> {
+    update_project_todo(&todo_store_key(project), id, text, done)
 }
 
 fn git_overview(status: &GitStatus) -> GitOverview {
@@ -1098,6 +1259,56 @@ mod tests {
         assert_eq!(context.resolve("journey").map(|p| &p.path), Some(&new.path));
         let by_path = old.path.to_string_lossy().into_owned();
         assert_eq!(context.resolve(&by_path).map(|p| &p.path), Some(&old.path));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn compact_listing_filters_and_counts_copies() {
+        let root = test_directory("tools-compact");
+        let mut main = fixture_project("journey", &root.join("main/journey"));
+        let mut stale = fixture_project("journey", &root.join("stale/journey"));
+        let other = fixture_project("other", &root.join("other"));
+        for (project, commit, changed) in [(&mut main, 200, 0), (&mut stale, 100, 3)] {
+            project.has_git = true;
+            project.git_remote = Some("https://github.com/me/journey.git".into());
+            project.git_state = Some(crate::GitState {
+                last_commit: Some(commit),
+                changed,
+                ..crate::GitState::default()
+            });
+        }
+        let context = context_with(vec![main.clone(), stale.clone(), other]);
+
+        let CatalogListing::Compact(all) =
+            tool_list_projects_query(&context, &CatalogQuery::default())
+        else {
+            panic!("compact by default");
+        };
+        assert_eq!(all.project_count, 2);
+        let journey = all.projects.iter().find(|p| p.name == "journey").unwrap();
+        assert_eq!(journey.copies, Some(2));
+        assert_eq!(journey.local_work_in, [todo_key(&stale)]);
+
+        let changed = CatalogQuery {
+            changed_only: true,
+            ..CatalogQuery::default()
+        };
+        let CatalogListing::Compact(changed) = tool_list_projects_query(&context, &changed) else {
+            panic!("compact");
+        };
+        assert_eq!(changed.project_count, 1);
+
+        let by_path = CatalogQuery {
+            query: Some("STALE/journey".into()),
+            full: true,
+            ..CatalogQuery::default()
+        };
+        let CatalogListing::Full(full) = tool_list_projects_query(&context, &by_path) else {
+            panic!("full on request");
+        };
+        assert_eq!(full.project_count, 1);
+        assert_eq!(full.projects[0].copies.len(), 1);
 
         std::fs::remove_dir_all(root).unwrap();
     }

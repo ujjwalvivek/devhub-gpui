@@ -23,7 +23,7 @@ pub use config::{
     generate_mcp_auth_token, normalize_ssh_host, AppearanceMode, Config, ProjectLocator,
     RemoteHostConfig, ThemeId,
 };
-pub use copies::{group_copies, group_of_each, CopyGroup};
+pub use copies::{compare_copies, group_copies, group_of_each, CopyGroup};
 pub use discovery::{
     scan_directories, scan_directories_cancellable, sort_projects, Project, ProjectSource,
     ProjectType,
@@ -47,16 +47,23 @@ pub use remote::{
     open_project_in_zed, powershell_quote, scan_remote_host, scan_remote_host_cancellable,
     shell_quote, validate_remote_path, validate_ssh_host, zed_ssh_uri, DirectoryEntry,
 };
-pub use repo_state::{retain_owned_projects, GitState, RemoteIdentity};
-pub use todos::{load_todos, save_project_todos, todo_key, todos_path, TodoItem, TodoMap};
+pub use repo_state::{
+    relative_age, retain_owned_projects, CopyComparison, GitState, RemoteIdentity,
+};
+pub use todos::{
+    add_project_todo, load_todos, save_project_todos, save_project_todos_merged, todo_key,
+    todo_store_key, todos_path, update_project_todo, TodoItem, TodoMap,
+};
 pub use tools::{
-    tool_git_diff, tool_git_diff_cancellable, tool_git_log, tool_git_log_cancellable,
-    tool_git_status, tool_git_status_cancellable, tool_list_projects, tool_list_todos,
-    tool_list_tree, tool_list_tree_cancellable, tool_project_overview,
-    tool_project_overview_cancellable, tool_read_file, tool_read_file_cancellable,
-    tool_search_content, tool_search_content_cancellable, CommitSummary, FileContent,
-    GitDiffResult, GitLogResult, GitOverview, GitStatusResult, ProjectCatalog, ProjectOverview,
-    ProjectSummary, ProjectTree, SearchMatch, SearchResults, StatusChange, ToolContext, TreeEntry,
+    tool_add_todo, tool_git_diff, tool_git_diff_cancellable, tool_git_log,
+    tool_git_log_cancellable, tool_git_status, tool_git_status_cancellable, tool_list_projects,
+    tool_list_projects_query, tool_list_todos, tool_list_tree, tool_list_tree_cancellable,
+    tool_project_overview, tool_project_overview_cancellable, tool_read_file,
+    tool_read_file_cancellable, tool_search_content, tool_search_content_cancellable,
+    tool_update_todo, CatalogListing, CatalogQuery, CommitSummary, CompactCatalog, CompactProject,
+    FileContent, GitDiffResult, GitLogResult, GitOverview, GitStatusResult, ProjectCatalog,
+    ProjectOverview, ProjectSummary, ProjectTree, SearchMatch, SearchResults, StatusChange,
+    ToolContext, TreeEntry,
 };
 pub use workspace::{
     list_local_subdirs, list_project_tree, list_project_tree_cancellable, list_tree,

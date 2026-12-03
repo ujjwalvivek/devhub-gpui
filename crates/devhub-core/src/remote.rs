@@ -581,6 +581,17 @@ fn run_ssh_script_for_path_bytes(
     Ok(bytes)
 }
 
+/// Runs a POSIX shell script on `host` with the scan's deadline and returns
+/// its output as text.
+pub(crate) fn run_remote_scan_script(
+    host: &str,
+    script: &str,
+    cancellation: &CancellationToken,
+) -> Result<String, String> {
+    let bytes = run_ssh_script_bytes(host, script, SSH_SCAN_TIMEOUT, cancellation)?;
+    String::from_utf8(bytes).map_err(|_| "SSH output is not valid UTF-8".into())
+}
+
 pub(crate) fn run_ssh_script_bytes(
     host: &str,
     script: &str,
