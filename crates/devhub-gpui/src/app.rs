@@ -9746,7 +9746,16 @@ pub(crate) fn run() {
                     appears_transparent: true,
                     traffic_light_position: None,
                 }),
-                window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+                // Client decorations on Wayland. On X11 (DevHub restarts there on
+                // NVIDIA) a client-decorated window is transparent and never
+                // showed under xwayland-satellite, so the X server decorates it.
+                window_decorations: cfg!(target_os = "linux").then_some(
+                    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                        WindowDecorations::Client
+                    } else {
+                        WindowDecorations::Server
+                    },
+                ),
                 app_id: Some("devhub-gpui".to_string()),
                 ..Default::default()
             },
