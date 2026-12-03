@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use devhub_core::{
-    generate_mcp_auth_token, load_projects, save_projects, scan_directories_cancellable,
-    scan_remote_host_cancellable, sort_projects, CancellationToken, Config, ProjectSource,
+    generate_mcp_auth_token, load_projects, retain_owned_projects, save_projects,
+    scan_directories_cancellable, scan_remote_host_cancellable, sort_projects, CancellationToken,
+    Config, ProjectSource,
 };
 use devhub_mcp::http::McpHttpServer;
 use devhub_mcp::DevHubMcp;
@@ -113,6 +114,7 @@ fn scan() -> Result<(), Box<dyn std::error::Error>> {
     if successful_sources == 0 {
         return Err(format!("no source could be scanned: {}", errors.join(" | ")).into());
     }
+    retain_owned_projects(&mut projects, &config.remote_owners);
     sort_projects(&mut projects);
     save_projects(&projects)?;
     for error in &errors {

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -825,6 +825,48 @@ fn run_local_git(
     }
 }
 
+/// Runs a read-only git command in a local folder for the scanner, which has
+/// no [`Project`] yet. Returns stdout, or a short error.
+pub(crate) fn run_local_git_in(
+    dir: &Path,
+    args: &[&str],
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, String> {
+    let mut command = Command::new("git");
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("-c")
+        .arg("color.ui=false")
+        .arg("-c")
+        .arg("core.quotepath=false")
+        .arg("-C")
+        .arg(dir)
+        .args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = SshRunner::new_process(
+        "Git",
+        GIT_OPERATION_TIMEOUT,
+        MAX_GIT_OUTPUT_BYTES,
+        cancellation,
+    )
+    .run(command, &[])
+    .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if detail.is_empty() {
+            format!("git {} failed", args.first().unwrap_or(&""))
+        } else {
+            detail.lines().next().unwrap_or_default().to_string()
+        })
+    }
+}
+
 fn run_remote_git(
     project: &Project,
     host: &str,
@@ -1594,6 +1636,7 @@ mod tests {
             markers_found: vec![".git".into()],
             last_modified: None,
             search_key: String::new(),
+            git_state: None,
         }
     }
 

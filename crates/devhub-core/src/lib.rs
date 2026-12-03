@@ -2,10 +2,12 @@ mod activity;
 mod cache;
 mod cancellation;
 mod config;
+mod copies;
 mod discovery;
 mod git;
 mod persistence;
 mod remote;
+mod repo_state;
 mod ssh;
 mod todos;
 mod tools;
@@ -21,6 +23,7 @@ pub use config::{
     generate_mcp_auth_token, normalize_ssh_host, AppearanceMode, Config, ProjectLocator,
     RemoteHostConfig, ThemeId,
 };
+pub use copies::{group_copies, group_of_each, CopyGroup};
 pub use discovery::{
     scan_directories, scan_directories_cancellable, sort_projects, Project, ProjectSource,
     ProjectType,
@@ -44,6 +47,7 @@ pub use remote::{
     open_project_in_zed, powershell_quote, scan_remote_host, scan_remote_host_cancellable,
     shell_quote, validate_remote_path, validate_ssh_host, zed_ssh_uri, DirectoryEntry,
 };
+pub use repo_state::{retain_owned_projects, GitState, RemoteIdentity};
 pub use todos::{load_todos, save_project_todos, todo_key, todos_path, TodoItem, TodoMap};
 pub use tools::{
     tool_git_diff, tool_git_diff_cancellable, tool_git_log, tool_git_log_cancellable,

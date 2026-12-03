@@ -453,6 +453,7 @@ mod startup_tests {
                 markers_found: vec!["Cargo.toml".into()],
                 last_modified: None,
                 search_key: format!("project-{index:05} rust"),
+                git_state: None,
             })
             .collect::<Vec<_>>();
 
@@ -480,6 +481,7 @@ mod startup_tests {
             markers_found: vec!["Cargo.toml".into()],
             last_modified: None,
             search_key: String::new(),
+            git_state: None,
         });
         let pinned = [devhub_core::ProjectLocator::from_project(&projects[0])];
 
@@ -501,6 +503,7 @@ mod startup_tests {
                 markers_found: vec!["Cargo.toml".into()],
                 last_modified: None,
                 search_key: format!("project-{index:05} rust"),
+                git_state: None,
             })
             .collect::<Vec<_>>();
 

@@ -2,8 +2,8 @@ use crate::assets::Assets;
 use crate::platform::{begin_window_drag, configure_windows_surface, toggle_window_zoom};
 use crate::todo::{TodoPanel, TodosChanged};
 use crate::ui::{
-    file_icon, message_panel, project_type_color, scan_state_color, scan_status, section_label,
-    window_control, workbench_message,
+    file_icon, git_state_cell, git_state_line, message_panel, project_type_color, scan_state_color,
+    scan_status, section_label, window_control, workbench_message,
 };
 use devhub_core::{
     cache_path, generate_mcp_auth_token, git_branches_cancellable, git_commit_cancellable,
@@ -11,16 +11,17 @@ use devhub_core::{
     git_fetch_cancellable, git_log_cancellable, git_push_cancellable, git_remote_to_github_url,
     git_stage_all_cancellable, git_stage_cancellable, git_status_cancellable,
     git_status_summary_cancellable, git_switch_branch_cancellable, git_unstage_all_cancellable,
-    git_unstage_cancellable, list_local_subdirs, list_project_tree_cancellable,
-    list_remote_subdirs_cancellable, load_projects_with_diagnostics, load_todos, local_roots,
-    open_project_in_zed, read_project_file_cancellable, read_project_readme_cancellable,
-    read_recent_activity, save_project_todos, save_projects_with_diagnostics,
-    scan_directories_cancellable, scan_remote_host_cancellable, search_project_content_cancellable,
-    sort_projects, todo_key, validate_remote_path, validate_ssh_host, ActivityEntry,
-    AppearanceMode, CancellationToken, CommitEntry, CommitFileChange, Config, DirectoryEntry,
-    FileEntry, GitBranch, GitDiffKind, GitError, GitErrorKind, GitFileChange, GitOperationResult,
-    GitStatus, PersistenceEvent, PersistenceFailure, Project, ProjectLocator, RemoteHostConfig,
-    SearchHit, ThemeId, TodoItem, TreeListing, HISTORY_PAGE_SIZE,
+    git_unstage_cancellable, group_copies, group_of_each, list_local_subdirs,
+    list_project_tree_cancellable, list_remote_subdirs_cancellable, load_projects_with_diagnostics,
+    load_todos, local_roots, open_project_in_zed, read_project_file_cancellable,
+    read_project_readme_cancellable, read_recent_activity, retain_owned_projects,
+    save_project_todos, save_projects_with_diagnostics, scan_directories_cancellable,
+    scan_remote_host_cancellable, search_project_content_cancellable, sort_projects, todo_key,
+    validate_remote_path, validate_ssh_host, ActivityEntry, AppearanceMode, CancellationToken,
+    CommitEntry, CommitFileChange, Config, CopyGroup, DirectoryEntry, FileEntry, GitBranch,
+    GitDiffKind, GitError, GitErrorKind, GitFileChange, GitOperationResult, GitStatus,
+    PersistenceEvent, PersistenceFailure, Project, ProjectLocator, RemoteHostConfig, SearchHit,
+    ThemeId, TodoItem, TreeListing, HISTORY_PAGE_SIZE,
 };
 use devhub_gpui::{
     detect_editors, filtered_commands, filtered_editors, filtered_project_indices, filtered_themes,
@@ -690,12 +691,8 @@ impl DevHubLite {
             }
         }
 
-        if let Some(index) = self
-            .scan
-            .projects
-            .iter()
-            .position(|project| !self.is_hidden(project))
-        {
+        // The first row of the list: a repository's main copy, not hidden.
+        if let Some(index) = self.filtered_indices().first().copied() {
             self.set_selected(index, cx);
         } else {
             self.end_terminal_session();
@@ -818,6 +815,7 @@ impl DevHubLite {
 
         let generation = self.scan.begin();
         let max_depth = self.config.max_depth;
+        let remote_owners = self.config.remote_owners.clone();
         Self::cancel_token(&mut self.scan_cancellation);
         let cancellation = CancellationToken::new();
         self.scan_cancellation = Some(cancellation.clone());
@@ -846,6 +844,7 @@ impl DevHubLite {
             if successful_sources == 0 && !errors.is_empty() {
                 return Err(errors.join(" | "));
             }
+            retain_owned_projects(&mut projects, &remote_owners);
             sort_projects(&mut projects);
             Ok((projects, errors))
         });
@@ -896,7 +895,9 @@ impl DevHubLite {
         self.missing_project = None;
         self.refresh_todo_panel(cx);
         self.remember_project(&project);
-        if let Some(row) = visible_project_row(&self.filtered_indices(), self.selected) {
+        if let Some(row) =
+            visible_project_row(&self.filtered_indices(), self.selected_row_project())
+        {
             self.project_scroll
                 .scroll_to_item(row, ScrollStrategy::Center);
         }
@@ -918,22 +919,54 @@ impl DevHubLite {
         }
     }
 
+    /// Copies of one repository (same git remote) and, for each catalog index,
+    /// the group it belongs to.
+    fn copy_groups(&self) -> (Vec<CopyGroup>, Vec<usize>) {
+        let groups = group_copies(&self.scan.projects, &self.config.preferred_sources);
+        let owner = group_of_each(&groups, self.scan.projects.len());
+        (groups, owner)
+    }
+
+    /// The list row standing for the selected project: its repository's main copy.
+    fn selected_row_project(&self) -> Option<usize> {
+        let selected = self.selected?;
+        let (groups, owner) = self.copy_groups();
+        owner.get(selected).map(|&group| groups[group].primary())
+    }
+
     fn filtered_indices(&self) -> Vec<usize> {
         self.project_indices_for_query(&self.filter_query)
     }
 
     fn project_indices_for_query(&self, query: &str) -> Vec<usize> {
-        let mut indices = filtered_project_indices(&self.scan.projects, query);
-        indices.retain(|&idx| {
-            self.scan
-                .projects
-                .get(idx)
-                .is_some_and(|p| !self.is_hidden(p))
-        });
+        // One row per repository: a match on any copy lists the main copy.
+        let (groups, owner) = self.copy_groups();
+        let mut seen = HashSet::new();
+        let mut indices = filtered_project_indices(&self.scan.projects, query)
+            .into_iter()
+            .filter_map(|idx| owner.get(idx).copied())
+            .filter(|&group| seen.insert(group))
+            .filter(|&group| {
+                !groups[group]
+                    .copies
+                    .iter()
+                    .any(|&copy| self.is_hidden(&self.scan.projects[copy]))
+            })
+            .map(|group| groups[group].primary())
+            .collect::<Vec<_>>();
+        let pinned_groups = groups
+            .iter()
+            .map(|group| {
+                group
+                    .copies
+                    .iter()
+                    .any(|&copy| self.is_pinned(&self.scan.projects[copy]))
+            })
+            .collect::<Vec<_>>();
         indices.sort_by_key(|&idx| {
             let project = &self.scan.projects[idx];
             (
-                if self.is_pinned(project) { 0 } else { 1 },
+                if pinned_groups[owner[idx]] { 0 } else { 1 },
                 project.source.label().to_lowercase(),
                 project.name.to_lowercase(),
                 project.path.to_string_lossy().to_lowercase(),
@@ -3439,7 +3472,7 @@ impl DevHubLite {
             return;
         }
         let filtered = self.filtered_indices();
-        let current = visible_project_row(&filtered, self.selected);
+        let current = visible_project_row(&filtered, self.selected_row_project());
         if let Some(row) = previous_selection(current, filtered.len()) {
             self.set_selected(filtered[row], cx);
         }
@@ -3485,7 +3518,7 @@ impl DevHubLite {
             return;
         }
         let filtered = self.filtered_indices();
-        let current = visible_project_row(&filtered, self.selected);
+        let current = visible_project_row(&filtered, self.selected_row_project());
         if let Some(row) = next_selection(current, filtered.len()) {
             self.set_selected(filtered[row], cx);
         }
@@ -4216,6 +4249,100 @@ impl DevHubLite {
         }
     }
 
+    /// Every copy of the selected repository, main copy first, each clickable
+    /// to switch to it. `None` when the repository has one copy.
+    fn copies_list(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let selected = self.selected?;
+        let (groups, owner) = self.copy_groups();
+        let group = &groups[*owner.get(selected)?];
+        if group.copies.len() < 2 {
+            return None;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or_default();
+        let mut list = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .pt_1()
+            .font_family(MONO_FONT)
+            .text_size(px(9.0))
+            .child(
+                div()
+                    .h(px(16.0))
+                    .flex()
+                    .items_center()
+                    .text_color(theme.text_muted)
+                    .child(format!("{} COPIES", group.copies.len())),
+            );
+        for &index in &group.copies {
+            let copy = &self.scan.projects[index];
+            let current = index == selected;
+            let main = index == group.primary();
+            let state = copy
+                .git_state
+                .as_ref()
+                .map(|state| state.describe(now))
+                .unwrap_or_else(|| "no git state".into());
+            list = list.child(
+                div()
+                    .id(("project-copy", index))
+                    .h(px(18.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .when(current, |row| row.bg(theme.surface_selected))
+                    .hover(move |style| style.bg(theme.surface_hover))
+                    .child(
+                        div()
+                            .w(px(30.0))
+                            .flex_shrink_0()
+                            .text_color(if main {
+                                theme.accent
+                            } else {
+                                theme.text_disabled
+                            })
+                            .child(if main { "main" } else { "" }),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_color(theme.text)
+                            .child(copy.source.label().to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(relative(0.42))
+                            .flex_shrink_0()
+                            .pr_2()
+                            .truncate()
+                            .text_color(theme.text_muted)
+                            .child(copy.path.to_string_lossy().into_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_color(theme.text_disabled)
+                            .child(div().w_full().text_ellipsis().line_clamp(1).child(state)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_project(index, window, cx);
+                    })),
+            );
+        }
+        Some(list.into_any_element())
+    }
+
     fn overview_content(
         &self,
         project: Project,
@@ -4353,12 +4480,13 @@ impl DevHubLite {
                                     .text_color(theme.text_disabled),
                             )
                             .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(project.path.to_string_lossy().into_owned()),
+                                div().min_w_0().flex_1().overflow_hidden().child(
+                                    div()
+                                        .w_full()
+                                        .text_ellipsis()
+                                        .line_clamp(1)
+                                        .child(project.path.to_string_lossy().into_owned()),
+                                ),
                             ),
                     )
                     .child(
@@ -4377,7 +4505,11 @@ impl DevHubLite {
                             .when(project.has_git, |metadata| metadata.child("·").child("Git"))
                             .child("·")
                             .child(modified),
-                    ),
+                    )
+                    .when_some(project.git_state.as_ref(), |header, state| {
+                        header.child(git_state_line(theme, state))
+                    })
+                    .children(self.copies_list(theme, cx)),
             )
             .child(
                 div()
@@ -7417,7 +7549,8 @@ impl Render for DevHubLite {
             }
             "Git".to_string()
         });
-        let total_count = self.scan.projects.len();
+        // Rows, not copies: one per repository.
+        let total_count = self.copy_groups().0.len();
         let visible_count = filtered_indices.len();
         let filter_active = !self.filter_query.is_empty();
         let show_filter_status = self.project_catalog_open && filter_active;
@@ -7469,11 +7602,22 @@ impl Render for DevHubLite {
                 cx.processor(
                     move |this, visible_range: std::ops::Range<usize>, _window, cx| {
                         let menu_project_index = this.context_menu.map(|(idx, _, _)| idx);
+                        let (copy_groups, copy_owner) = this.copy_groups();
+                        let selected_row = this
+                            .selected
+                            .and_then(|selected| copy_owner.get(selected))
+                            .map(|&group| copy_groups[group].primary());
                         visible_range
                             .map(|filtered_index| {
                                 let project_index = project_row_indices[filtered_index];
                                 let project = this.scan.projects[project_index].clone();
-                                let is_selected = this.selected == Some(project_index);
+                                let is_selected = selected_row == Some(project_index);
+                                let copy_group = &copy_groups[copy_owner[project_index]];
+                                let copy_count = copy_group.copies.len();
+                                let group_pinned = copy_group
+                                    .copies
+                                    .iter()
+                                    .any(|&copy| this.is_pinned(&this.scan.projects[copy]));
                                 let background = if is_selected {
                                     theme.surface_selected
                                 } else {
@@ -7483,7 +7627,7 @@ impl Render for DevHubLite {
                                 let show_hover = menu_project_index
                                     .is_none_or(|menu_idx| menu_idx == project_index);
 
-                                let is_pinned = this.is_pinned(&project);
+                                let is_pinned = group_pinned;
                                 div()
                                     .id(("project-row", filtered_index))
                                     .w_full()
@@ -7532,43 +7676,42 @@ impl Render for DevHubLite {
                                     } else {
                                         div().w(px(17.0)).flex_shrink_0().into_any_element()
                                     })
+                                    // Columns: name, git, copies, type. Fixed widths
+                                    // after the name keep every row aligned.
                                     .child(
                                         div()
                                             .min_w_0()
                                             .flex_1()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap_2()
+                                            .overflow_hidden()
+                                            .text_size(px(13.0))
+                                            .text_color(theme.text)
                                             .child(
                                                 div()
-                                                    .min_w_0()
-                                                    .w(px(118.0))
-                                                    .max_w(px(118.0))
-                                                    .whitespace_nowrap()
-                                                    .overflow_hidden()
-                                                    .text_size(px(13.0))
-                                                    .text_color(theme.text)
+                                                    .w_full()
+                                                    .text_ellipsis()
+                                                    .line_clamp(1)
                                                     .child(project.name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .flex_1()
-                                                    .text_right()
-                                                    .font_family(MONO_FONT)
-                                                    .text_size(px(10.0))
-                                                    .text_color(theme.text_disabled)
-                                                    .whitespace_nowrap()
-                                                    .overflow_hidden()
-                                                    .child(
-                                                        project.path.to_string_lossy().into_owned(),
-                                                    ),
                                             ),
+                                    )
+                                    .child(git_state_cell(theme, project.git_state.as_ref()))
+                                    .child(
+                                        div()
+                                            .w(px(26.0))
+                                            .flex_shrink_0()
+                                            .text_right()
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(10.0))
+                                            .text_color(theme.text_disabled)
+                                            .when(copy_count > 1, |cell| {
+                                                cell.child(format!("×{copy_count}"))
+                                            }),
                                     )
                                     .child(
                                         div()
-                                            .mx_2()
+                                            .w(px(52.0))
+                                            .mr_2()
                                             .flex_shrink_0()
+                                            .text_right()
                                             .font_family(MONO_FONT)
                                             .text_size(px(10.0))
                                             .text_color(type_color)

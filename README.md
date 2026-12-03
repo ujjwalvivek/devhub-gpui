@@ -5,6 +5,8 @@ A local-first project hub for local and SSH repositories, built in Rust with GPU
 ## Features
 
 - Discover, cache, filter, pin, and hide projects across local roots and SSH hosts.
+- List each repository once when it has copies in several places (same git remote), with the copy that has the newest commit as the main one and the others a click away.
+- Show each repository's git state from the last scan: changed files, commits ahead and behind, stashes, and any merge or rebase in progress.
 - Read READMEs and source files, browse trees, and search project content.
 - Inspect Git changes and diffs; stage, discard, commit, switch branches, fetch, push, and browse commit history.
 - Run one project-rooted local or SSH terminal that survives panel collapse.
@@ -12,6 +14,10 @@ A local-first project hub for local and SSH repositories, built in Rust with GPU
 - Navigate common workflows from the keyboard and command palette.
 - Expose bounded, read-only project intelligence through MCP.
 - Keep per-project todos beside the project panel for quick context handoff.
+
+Two settings in `config.toml` shape the catalog. `remote_owners` lists the git remote owners whose repositories are shown (for example `["your-github-name"]`); repositories owned by anyone else are left out and folders without a remote always stay. `preferred_sources` decides which copy of a repository is the main one when copies share the same newest commit: list `local`, an SSH host's name, or a folder, first listed first (for example `["/srv/mirror", "local"]`).
+
+A scan root that is only a git repository (a repository of other folders) is listed and searched inside; below a root, the first folder with a project marker is a project and nothing inside it is listed. Ignore rules come from repositories inside the root only.
 
 Local files, cached projects, and repository-local Git work stay offline. SSH, Fetch, Push, and external links use the network only when requested. README media is not loaded automatically.
 

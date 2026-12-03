@@ -34,7 +34,7 @@ investments or explicit platform boundaries.
 
 ## Status
 
-- Current stage: DevHub-GPUI v2.1.6: project hub with Git, terminal, command
+- Current stage: DevHub-GPUI v2.2.0: project hub with Git, terminal, command
   palette, IDE detection, MCP project intelligence, and todo list
   - Git integration: branch picker, unified diffs, commit history, commit box,
     commit graph, staged/unstaged file actions, Fetch, Push
@@ -234,6 +234,16 @@ investments or explicit platform boundaries.
   `--mcp-http`) serves the existing HTTP endpoint without the GUI, reusing the
   saved port and token. Observed need: after every reboot the agents on two
   machines lost DevHub's MCP until someone opened the app and toggled the switch.
+- V2.2.0 catalog cleanup on 2026-12-03: one entry per repository across copies
+  (grouped by normalised git remote, newest commit wins, then
+  `preferred_sources`, then the copy without uncommitted changes); per-repository
+  git state recorded at scan time (local through git, SSH inside the scan script,
+  a test keeps the two readings equal); `remote_owners` leaves out other people's
+  repositories; scanners stop at the first project folder and ignore repositories
+  above a scan root. Observed need: a catalog of 82 entries held 32 subfolders of
+  repositories, while every repository under an ignored `_Engine/` was missing,
+  and adding a folder of mirrors would have listed most repositories two or three
+  times.
 - V2.1.6 headless catalog rescan on 2026-11-17: `devhub-mcp --scan` (AppImage
   `--mcp-scan`) runs Refresh Projects without the GUI and keeps unreachable SSH
   hosts' last-known projects. Observed need: the catalog only refreshed when
@@ -2307,8 +2317,9 @@ child process, and no release claim unsupported by validation.
 
 ## Next action
 
-Close v2.1.6 with the full static gate and a native check of the headless scan
-under a systemd user timer on Linux.
+Close v2.2.0 with the full static gate, a scan of the real catalog compared
+against the inventory taken before the change, and a native check of the
+grouped list and copies panel on Linux.
 After release, continue defect-only maintenance. P1 and P2 items remain
 trigger-only; a new feature must satisfy Feature Admission with observed
 evidence before implementation.

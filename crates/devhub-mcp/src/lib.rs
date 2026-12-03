@@ -61,7 +61,7 @@ pub struct DevHubMcp;
 #[tool_router]
 impl DevHubMcp {
     #[tool(
-        description = "List all projects in the DevHub catalog: name, path, source (local or SSH host), type, git remote, markers, pinned state, last-modified, and open todo counts. Answered from the local catalog cache; catalog_as_of (epoch seconds) stamps its freshness."
+        description = "List all projects in the DevHub catalog, one entry per repository: name, path, source (local or SSH host), type, git remote, markers, git state at scan time (branch, ahead/behind, changed files, stashes, last commit), pinned state, last-modified, and open todo counts. A repository found in several places is listed once, as its copy with the newest commit; the others are under copies, each with its own id, path and git state. Answered from the local catalog cache; catalog_as_of (epoch seconds) stamps its freshness."
     )]
     async fn list_projects(
         &self,
@@ -252,7 +252,8 @@ impl ServerHandler for DevHubMcp {
         info.instructions = Some(
             "DevHub read-only project intelligence. Every tool is read-only and bounded. \
              Call list_projects to discover the catalog, then pass a project name or path \
-             to the other tools. SSH-backed tools perform live remote reads and can take \
+             to the other tools. A name picks a repository's main copy (newest commit); \
+             pass a copy's id or path to read another copy. SSH-backed tools perform live remote reads and can take \
              seconds. File and search results include path and line references that editors \
              can open directly."
                 .into(),

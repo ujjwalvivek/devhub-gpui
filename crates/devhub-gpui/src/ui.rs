@@ -1,4 +1,4 @@
-use devhub_core::ProjectType;
+use devhub_core::{GitState, ProjectType};
 use devhub_gpui::{ScanState, Theme, MONO_FONT};
 use gpui::prelude::*;
 use gpui::*;
@@ -137,6 +137,83 @@ pub(crate) fn project_type_color(theme: Theme, project_type: ProjectType) -> Hsl
         ProjectType::Assembly => theme.text,
         _ => theme.text_muted,
     }
+}
+
+/// Width of the git column in the project list.
+pub(crate) const GIT_CELL_WIDTH: f32 = 60.0;
+
+/// The project list's git column: right-aligned text in prompt style, `!`
+/// for a conflict, an unfinished merge or rebase or a git error, `@` for a
+/// detached HEAD, `~N` changed files, `↑N` ahead, `↓N` behind. Always the same
+/// width, empty for a clean repository in sync, so the columns after it line up.
+pub(crate) fn git_state_cell(theme: Theme, state: Option<&GitState>) -> AnyElement {
+    let mut cell = div()
+        .w(px(GIT_CELL_WIDTH))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap_1()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .font_family(MONO_FONT)
+        .text_size(px(10.0));
+    let Some(state) = state else {
+        return cell.into_any_element();
+    };
+    let mut parts: Vec<(String, Hsla)> = Vec::new();
+    if state.error.is_some() || state.conflicted > 0 || state.operation.is_some() {
+        parts.push(("!".into(), theme.error));
+    }
+    if state.detached {
+        parts.push(("@".into(), theme.text_muted));
+    }
+    if state.changed > 0 {
+        parts.push((format!("~{}", state.changed), theme.warning));
+    }
+    if state.ahead > 0 {
+        parts.push((format!("↑{}", state.ahead), theme.accent));
+    }
+    if state.behind > 0 {
+        parts.push((format!("↓{}", state.behind), theme.text_muted));
+    }
+    for (text, color) in parts {
+        cell = cell.child(div().text_color(color).child(text));
+    }
+    cell.into_any_element()
+}
+
+/// The overview's git line, from the last scan.
+pub(crate) fn git_state_line(theme: Theme, state: &GitState) -> AnyElement {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    let color = if state.error.is_some() || state.conflicted > 0 || state.operation.is_some() {
+        theme.error
+    } else if state.changed > 0 || state.ahead > 0 {
+        theme.warning
+    } else {
+        theme.text_disabled
+    };
+    div()
+        .h(px(18.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .overflow_hidden()
+        .font_family(MONO_FONT)
+        .text_size(px(9.0))
+        .text_color(color)
+        .child(
+            div()
+                .w_full()
+                .text_ellipsis()
+                .line_clamp(1)
+                .child(format!("{} (at last scan)", state.describe(now))),
+        )
+        .into_any_element()
 }
 
 pub(crate) fn file_icon(name: &str) -> IconName {

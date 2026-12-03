@@ -5,12 +5,15 @@ use std::time::Duration;
 
 use crate::config::{normalize_ssh_host, RemoteHostConfig};
 use crate::discovery::{sort_projects, Project, ProjectSource, ProjectType};
+use crate::repo_state::GitState;
 use crate::ssh::SshRunner;
 use crate::workspace::{FileEntry, SearchHit, TreeListing};
 use crate::CancellationToken;
 
 const SSH_CONNECT_TIMEOUT_SECONDS: u64 = 8;
 const SSH_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
+/// A host scan also reads git state for every repository it finds.
+const SSH_SCAN_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_REMOTE_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 512 * 1024;
 const MAX_TREE_ENTRIES: usize = 500;
@@ -20,11 +23,21 @@ const MAX_REMOTE_PROJECTS: usize = 1_000;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+// is_git_ignored PATH [TOP]: asks the nearest repo above PATH whether PATH is
+// ignored. With TOP, the search stops at TOP, so repos above a scan root do not
+// hide that root's contents.
 const REMOTE_IGNORE_FUNCTION: &str = r#"is_git_ignored() {
     candidate="$1"
+    top="${2:-}"
     command -v git >/dev/null 2>&1 || return 1
     cursor="$(dirname "$candidate")"
     while [ "$cursor" != "/" ] && [ -n "$cursor" ]; do
+        if [ -n "$top" ]; then
+            case "$cursor" in
+                "$top" | "$top"/*) ;;
+                *) return 1 ;;
+            esac
+        fi
         if [ -e "$cursor/.git" ]; then
             case "$candidate" in
                 "$cursor"/*) relative=${candidate#"$cursor"/} ;;
@@ -274,6 +287,7 @@ pub fn scan_remote_host_cancellable(
         .join(" ");
     let script = format!(
         r#"{ignore}
+{repo_state}
 emit_project() {{
     d="$1"
     markers=""
@@ -291,8 +305,17 @@ emit_project() {{
     [ -f "$d/CMakeLists.txt" ] && add_marker "CMakeLists.txt" "CMake"
     [ -f "$d/build.gradle" ] && add_marker "build.gradle" "Java"
     [ -f "$d/pom.xml" ] && add_marker "pom.xml" "Java"
+    [ -f "$d/pubspec.yaml" ] && add_marker "pubspec.yaml" "Dart"
     set -- "$d"/*.asm; [ -e "$1" ] && add_marker "*.asm" "ASM"
     set -- "$d"/*.sln; [ -e "$1" ] && add_marker "*.sln" ".NET"
+    set -- "$d"/*.csproj; [ -e "$1" ] && add_marker "*.csproj" ".NET"
+    # a git-only folder takes its type from a build file one folder down
+    if [ -z "$markers" ] && [ -d "$d/.git" ]; then
+        for f in Cargo.toml:Rust package.json:Node go.mod:Go pyproject.toml:Python requirements.txt:Python Makefile:Make CMakeLists.txt:CMake build.gradle:Java pom.xml:Java pubspec.yaml:Dart; do
+            set -- "$d"/*/"${{f%%:*}}"
+            if [ -e "$1" ]; then ptype="${{f#*:}}"; break; fi
+        done
+    fi
     has_git=false
     remote=""
     if [ -d "$d/.git" ]; then
@@ -300,30 +323,58 @@ emit_project() {{
         [ -z "$markers" ] && markers=".git,"
         remote="$(git -C "$d" config --get remote.origin.url 2>/dev/null || true)"
     fi
-    [ -z "$markers" ] && return
+    [ -z "$markers" ] && return 1
     modified="$(stat -c %Y "$d" 2>/dev/null || echo 0)"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(basename "$d")" "$d" "$ptype" "$has_git" "$remote" "$markers" "$modified"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s' "$(basename "$d")" "$d" "$ptype" "$has_git" "$remote" "$markers" "$modified"
+    if [ "$has_git" = true ] && [ "$git_ok" = 1 ]; then
+        repo_state "$d"
+    fi
+    printf '\n'
 }}
 
+git_ok=0
+command -v git >/dev/null 2>&1 && command -v awk >/dev/null 2>&1 && git_ok=1
+
+# A root with a build marker is one project. A root that is only a git repo is
+# listed and searched inside. Below the root, the first folder with a marker is
+# a project and nothing inside it is listed; a folder ignored by a repo between
+# it and the root is skipped with everything under it. find prints a folder
+# before its contents, so one skip prefix at a time is enough.
 for root in {roots}; do
+    [ "$root" = "/" ] || root="${{root%/}}"
     [ -d "$root" ] || continue
-    find "$root" -maxdepth {depth} \( -name .git -o -name node_modules -o -name target -o -name build -o -name dist -o -name .next -o -name vendor -o -name __pycache__ \) -prune -o -type d -print 2>/dev/null
-done | head -n 5000 | while IFS= read -r dir; do
-    is_git_ignored "$dir" || emit_project "$dir"
-done | head -n {limit}
+    find "$root" -maxdepth {depth} \( -name .git -o -name node_modules -o -name target -o -name build -o -name dist -o -name .next -o -name vendor -o -name __pycache__ \) -prune -o -type d -print 2>/dev/null | head -n 5000 | {{
+        skip=""
+        while IFS= read -r dir; do
+            if [ "$dir" = "$root" ]; then
+                if emit_project "$dir" && [ "$markers" != ".git," ]; then
+                    break
+                fi
+                continue
+            fi
+            if [ -n "$skip" ]; then
+                case "$dir" in
+                    "$skip"/*) continue ;;
+                esac
+                skip=""
+            fi
+            if is_git_ignored "$dir" "$root"; then
+                skip="$dir"
+            elif emit_project "$dir"; then
+                skip="$dir"
+            fi
+        done
+    }}
+done | awk -F '\t' '!seen[$2]++' | head -n {limit}
 "#,
         ignore = REMOTE_IGNORE_FUNCTION,
+        repo_state = crate::repo_state::REMOTE_REPO_STATE_FUNCTION,
         depth = config.max_depth.clamp(1, 20),
         limit = MAX_REMOTE_PROJECTS,
     );
 
-    let output = run_ssh_script_for_path(
-        &host,
-        &path_hint,
-        &script,
-        SSH_OPERATION_TIMEOUT,
-        cancellation,
-    )?;
+    let output =
+        run_ssh_script_for_path(&host, &path_hint, &script, SSH_SCAN_TIMEOUT, cancellation)?;
     let mut projects = output
         .lines()
         .filter_map(|line| parse_remote_project(line, config, &host))
@@ -748,7 +799,11 @@ fn parse_remote_project(line: &str, config: &RemoteHostConfig, host: &str) -> Op
         markers_found,
         last_modified,
         search_key: String::new(),
+        git_state: None,
     };
+    if project.has_git {
+        project.git_state = GitState::from_remote_fields(fields);
+    }
     project.refresh_search_key();
     Some(project)
 }
@@ -837,6 +892,7 @@ fn project_type_from_label(label: &str) -> ProjectType {
         "ASM" => ProjectType::Assembly,
         ".NET" => ProjectType::DotNet,
         "Java" => ProjectType::Java,
+        "Dart" => ProjectType::Dart,
         _ => ProjectType::Unknown,
     }
 }
@@ -986,6 +1042,7 @@ mod tests {
             markers_found: vec!["Cargo.toml".into()],
             last_modified: None,
             search_key: String::new(),
+            git_state: None,
         };
         assert_eq!(
             zed_ssh_uri(&project).unwrap(),

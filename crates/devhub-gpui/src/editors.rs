@@ -368,7 +368,7 @@ fn effective_project_kinds(project: &Project) -> Vec<EditorProjectKind> {
         }
         ProjectType::DotNet => Some(EditorProjectKind::DotNet),
         ProjectType::Java => Some(EditorProjectKind::Java),
-        ProjectType::Unknown => None,
+        ProjectType::Dart | ProjectType::Unknown => None,
     };
     if let Some(primary) = primary {
         kinds.push(primary);
@@ -755,6 +755,7 @@ mod tests {
             markers_found: Vec::new(),
             last_modified: None,
             search_key: String::new(),
+            git_state: None,
         }
     }
 

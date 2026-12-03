@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,10 @@ const MARKERS: &[(&str, ProjectType)] = &[
     ("CMakeLists.txt", ProjectType::CMake),
     ("*.asm", ProjectType::Assembly),
     ("*.sln", ProjectType::DotNet),
+    ("*.csproj", ProjectType::DotNet),
     ("build.gradle", ProjectType::Java),
     ("pom.xml", ProjectType::Java),
+    ("pubspec.yaml", ProjectType::Dart),
     (".git", ProjectType::Unknown),
     ("*.html", ProjectType::Unknown),
     ("*.js", ProjectType::Unknown),
@@ -45,6 +48,7 @@ pub enum ProjectType {
     Assembly,
     DotNet,
     Java,
+    Dart,
     Unknown,
 }
 
@@ -60,6 +64,7 @@ impl ProjectType {
             Self::Assembly => "ASM",
             Self::DotNet => ".NET",
             Self::Java => "Java",
+            Self::Dart => "Dart",
             Self::Unknown => "Unknown",
         }
     }
@@ -112,6 +117,10 @@ pub struct Project {
     pub markers_found: Vec<String>,
     pub last_modified: Option<u64>,
     pub search_key: String,
+    /// Git state at scan time; `None` for folders that are not repositories
+    /// and for catalogs written before DevHub recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_state: Option<crate::GitState>,
 }
 
 impl Project {
@@ -155,6 +164,7 @@ fn scan_directories_inner(
         }
     }
 
+    crate::repo_state::fill_local_git_states(&mut projects, cancellation)?;
     sort_projects(&mut projects);
     Ok(projects)
 }
@@ -169,6 +179,11 @@ pub fn sort_projects(projects: &mut [Project]) {
     });
 }
 
+/// A root with a build marker is one project. A root that is only a git repo
+/// (a repo of repos, a notes repo) is listed and searched inside. Below the
+/// root, the first folder with a marker is a project and nothing inside it is
+/// listed. Ignore rules come from repos inside the root only, so a repo above
+/// the root cannot hide what the root holds.
 fn scan_root(
     root: &Path,
     max_depth: usize,
@@ -177,33 +192,58 @@ fn scan_root(
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), String> {
     check_cancelled(cancellation)?;
+    let count_before = projects.len();
     if let Some(project) = detect_project(root) {
+        let only_git = project.markers_found.iter().all(|marker| marker == ".git");
         insert_project(project, projects, seen);
-        return Ok(());
+        if !only_git {
+            return Ok(());
+        }
     }
 
-    let project_count_before_children = projects.len();
+    // Folders found to be projects. The walk reads a folder's contents only
+    // after yielding it, so the filter can prune inside a project it just saw.
+    let found: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let filter_found = Arc::clone(&found);
     let walker = ignore::WalkBuilder::new(root)
-        .max_depth(Some(1))
+        .max_depth(Some(max_depth.max(1)))
         .hidden(true)
+        .parents(false)
         .git_ignore(true)
         .git_global(true)
+        .sort_by_file_name(|left, right| left.cmp(right))
+        .filter_entry(move |entry| {
+            let found = filter_found
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            !found
+                .iter()
+                .any(|project| entry.path().starts_with(project))
+        })
         .build();
 
     for entry in walker.flatten() {
         check_cancelled(cancellation)?;
         let path = entry.path();
-        if path.is_dir() && path != root {
-            if let Some(project) = detect_project_tree(path, max_depth, cancellation)? {
-                insert_project(project, projects, seen);
-            }
+        if path == root || !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let mut found = found.lock().unwrap_or_else(|poison| poison.into_inner());
+        if found.iter().any(|project| path.starts_with(project)) {
+            continue;
+        }
+        if let Some(project) = detect_project(path) {
+            found.push(path.to_path_buf());
+            insert_project(project, projects, seen);
         }
     }
 
-    if projects.len() == project_count_before_children {
-        let source_project = detect_project_tree(root, max_depth, cancellation)?
-            .unwrap_or_else(|| build_local_project(root, ProjectType::Unknown, Vec::new()));
-        insert_project(source_project, projects, seen);
+    if projects.len() == count_before {
+        insert_project(
+            build_local_project(root, ProjectType::Unknown, Vec::new()),
+            projects,
+            seen,
+        );
     }
     Ok(())
 }
@@ -212,33 +252,44 @@ fn detect_project(dir: &Path) -> Option<Project> {
     let mut markers_found = Vec::new();
     let mut project_type = ProjectType::Unknown;
     scan_markers_in_dir(dir, &mut markers_found, &mut project_type);
-
-    (!markers_found.is_empty()).then(|| build_local_project(dir, project_type, markers_found))
+    if markers_found.is_empty() {
+        return None;
+    }
+    if project_type == ProjectType::Unknown {
+        project_type = type_from_subfolders(dir);
+    }
+    Some(build_local_project(dir, project_type, markers_found))
 }
 
-fn detect_project_tree(
-    root: &Path,
-    max_depth: usize,
-    cancellation: Option<&CancellationToken>,
-) -> Result<Option<Project>, String> {
-    let mut markers_found = Vec::new();
-    let mut project_type = ProjectType::Unknown;
-    let walker = ignore::WalkBuilder::new(root)
-        .max_depth(Some(max_depth))
-        .hidden(true)
-        .git_ignore(true)
-        .git_global(true)
-        .build();
-
-    for entry in walker.flatten() {
-        check_cancelled(cancellation)?;
-        let path = entry.path();
-        if path.is_dir() {
-            scan_markers_in_dir(path, &mut markers_found, &mut project_type);
+/// The type of a project whose build file sits one folder down (a Go
+/// `backend/go.mod`), so the project keeps a useful label without its
+/// subfolders becoming entries of their own.
+fn type_from_subfolders(dir: &Path) -> ProjectType {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return ProjectType::Unknown;
+    };
+    let mut subfolders = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                && !path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        })
+        .collect::<Vec<_>>();
+    subfolders.sort();
+    for subfolder in subfolders {
+        for (marker, marker_type) in MARKERS {
+            if *marker_type != ProjectType::Unknown
+                && !marker.starts_with('*')
+                && subfolder.join(marker).exists()
+            {
+                return *marker_type;
+            }
         }
     }
-
-    Ok((!markers_found.is_empty()).then(|| build_local_project(root, project_type, markers_found)))
+    ProjectType::Unknown
 }
 
 fn check_cancelled(cancellation: Option<&CancellationToken>) -> Result<(), String> {
@@ -272,6 +323,7 @@ fn build_local_project(
         markers_found,
         last_modified,
         search_key: String::new(),
+        git_state: None,
     };
     project.refresh_search_key();
     project
@@ -512,5 +564,89 @@ mod tests {
         assert_eq!(projects[0].name, "pyscript");
         assert_eq!(projects[0].project_type, ProjectType::Unknown);
         assert!(projects[0].markers_found.contains(&"*.py".to_string()));
+    }
+
+    fn names(projects: &[Project]) -> Vec<&str> {
+        projects
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn stops_at_the_first_project_folder() {
+        let root = TestDir::new("workspace");
+        root.write("ws/Cargo.toml", "[workspace]\n");
+        root.write("ws/crates/core/Cargo.toml", "[package]\n");
+        root.write("ws/web/package.json", "{}");
+
+        let projects = scan_directories(std::slice::from_ref(&root.path), 4);
+
+        assert_eq!(names(&projects), ["ws"]);
+    }
+
+    #[test]
+    fn searches_inside_plain_folders_and_git_only_roots() {
+        let root = TestDir::new("repo-of-folders");
+        root.write(".git/config", "");
+        root.write("notes.md", "");
+        root.write("claude.proj/tool/Cargo.toml", "[package]\n");
+        root.write("claude.proj/tool/sub/package.json", "{}");
+
+        let projects = scan_directories(std::slice::from_ref(&root.path), 2);
+
+        let root_name = root
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut expected = vec![root_name.as_str(), "tool"];
+        expected.sort_by_key(|name| name.to_lowercase());
+        assert_eq!(names(&projects), expected);
+    }
+
+    #[test]
+    fn a_repo_above_a_root_does_not_hide_it() {
+        let root = TestDir::new("ignored-engine");
+        root.write(".git/config", "");
+        root.write(".gitignore", "engine/\n");
+        root.write("engine/game/.git/config", "");
+        root.write("engine/game/game/Cargo.toml", "[package]\n");
+        root.write("app/package.json", "{}");
+        let engine = root.path.join("engine");
+
+        let alone = scan_directories(std::slice::from_ref(&root.path), 3);
+        assert!(!names(&alone).contains(&"game"));
+
+        let both = scan_directories(&[root.path.clone(), engine], 3);
+        let found = names(&both);
+        assert!(found.contains(&"game"));
+        assert!(found.contains(&"app"));
+        assert_eq!(found.iter().filter(|name| **name == "game").count(), 1);
+    }
+
+    #[test]
+    fn detects_flutter_projects() {
+        let root = TestDir::new("flutter");
+        root.write("dash/pubspec.yaml", "name: dash\n");
+        root.write("dash/linux/CMakeLists.txt", "");
+
+        let projects = scan_directories(std::slice::from_ref(&root.path), 3);
+
+        assert_eq!(names(&projects), ["dash"]);
+        assert_eq!(projects[0].project_type, ProjectType::Dart);
+    }
+
+    #[test]
+    fn takes_the_type_from_a_subfolder_without_listing_it() {
+        let root = TestDir::new("subfolder-type");
+        root.write("app/.git/config", "");
+        root.write("app/backend/go.mod", "module app\n");
+
+        let projects = scan_directories(std::slice::from_ref(&root.path), 3);
+
+        assert_eq!(names(&projects), ["app"]);
+        assert_eq!(projects[0].project_type, ProjectType::Go);
     }
 }

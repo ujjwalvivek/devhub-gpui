@@ -3,11 +3,11 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 
 use crate::{
-    cache_path, git_diff_cancellable, git_log_cancellable, git_status_cancellable,
-    list_project_tree_cancellable, load_projects, load_todos, read_project_file_cancellable,
-    read_project_readme_cancellable, search_project_content_cancellable, todo_key,
-    CancellationToken, CommitEntry, Config, GitDiffKind, GitFileChange, GitStatus, Project,
-    ProjectLocator, TodoItem, TodoMap,
+    cache_path, git_diff_cancellable, git_log_cancellable, git_status_cancellable, group_copies,
+    group_of_each, list_project_tree_cancellable, load_projects, load_todos,
+    read_project_file_cancellable, read_project_readme_cancellable,
+    search_project_content_cancellable, todo_key, CancellationToken, CommitEntry, Config,
+    CopyGroup, GitDiffKind, GitFileChange, GitStatus, Project, ProjectLocator, TodoItem, TodoMap,
 };
 
 const MAX_TREE_ENTRIES: usize = 400;
@@ -26,6 +26,8 @@ pub struct ToolContext {
     pub pinned: Vec<ProjectLocator>,
     pub todos: TodoMap,
     pub catalog_as_of: Option<u64>,
+    /// Config's `preferred_sources`, used to pick the main copy of a repository.
+    pub preferred_sources: Vec<String>,
 }
 
 impl ToolContext {
@@ -43,7 +45,30 @@ impl ToolContext {
             pinned: config.pinned_projects,
             todos,
             catalog_as_of,
+            preferred_sources: config.preferred_sources,
         })
+    }
+
+    pub fn groups(&self) -> Vec<CopyGroup> {
+        group_copies(&self.projects, &self.preferred_sources)
+    }
+
+    /// The one project these candidates name: the only candidate, or the main
+    /// copy when every candidate is a copy of the same repository.
+    fn single_or_main_copy(&self, candidates: &[usize]) -> Option<&Project> {
+        match candidates {
+            [] => None,
+            [only] => self.projects.get(*only),
+            _ => {
+                let groups = self.groups();
+                let owner = group_of_each(&groups, self.projects.len());
+                let group = owner[candidates[0]];
+                candidates
+                    .iter()
+                    .all(|&index| owner[index] == group)
+                    .then(|| &self.projects[groups[group].primary()])
+            }
+        }
     }
 
     pub fn resolve(&self, query: &str) -> Option<&Project> {
@@ -65,21 +90,60 @@ impl ToolContext {
         })) {
             return Some(project);
         }
-        if let Some(project) = unique_project(
-            self.projects
-                .iter()
-                .filter(|project| project.name.eq_ignore_ascii_case(trimmed)),
-        ) {
-            return Some(project);
+        let named = self.indices_where(|project| project.name.eq_ignore_ascii_case(trimmed));
+        if !named.is_empty() {
+            return self.single_or_main_copy(&named);
         }
-        let mut matches = self
-            .projects
+        let partial = self.indices_where(|project| project.name.to_lowercase().contains(&lowered));
+        self.single_or_main_copy(&partial)
+    }
+
+    fn indices_where(&self, keep: impl Fn(&Project) -> bool) -> Vec<usize> {
+        self.projects
             .iter()
-            .filter(|project| project.name.to_lowercase().contains(&lowered));
-        match (matches.next(), matches.next()) {
-            (Some(project), None) => Some(project),
-            _ => None,
-        }
+            .enumerate()
+            .filter(|(_, project)| keep(project))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Summary of a project with the other copies of its repository.
+    fn summary_with_copies(&self, project: &Project) -> ProjectSummary {
+        let mut summary = self.summary(project);
+        let groups = self.groups();
+        let Some(group) = groups.iter().find(|group| {
+            group
+                .copies
+                .iter()
+                .any(|&index| std::ptr::eq(&self.projects[index], project))
+        }) else {
+            return summary;
+        };
+        summary.copies = group
+            .copies
+            .iter()
+            .filter(|&&index| !std::ptr::eq(&self.projects[index], project))
+            .map(|&index| {
+                let copy = &self.projects[index];
+                CopySummary {
+                    id: todo_key(copy),
+                    source: copy.source.label().to_string(),
+                    path: copy.path.to_string_lossy().into_owned(),
+                    main: index == group.primary(),
+                    git: copy
+                        .git_state
+                        .as_ref()
+                        .map(|state| state.describe(unix_now())),
+                }
+            })
+            .collect();
+        summary.pinned = summary.pinned
+            || group.copies.iter().any(|&index| {
+                self.pinned
+                    .iter()
+                    .any(|locator| locator.matches(&self.projects[index]))
+            });
+        summary
     }
 
     fn summary(&self, project: &Project) -> ProjectSummary {
@@ -100,10 +164,22 @@ impl ToolContext {
             git_remote: project.git_remote.clone(),
             markers: project.markers_found.clone(),
             last_modified: project.last_modified,
+            git: project
+                .git_state
+                .as_ref()
+                .map(|state| state.describe(unix_now())),
+            copies: Vec::new(),
             pinned: self.pinned.iter().any(|locator| locator.matches(project)),
             todo_open,
         }
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
 }
 
 fn unique_project<'a>(mut projects: impl Iterator<Item = &'a Project>) -> Option<&'a Project> {
@@ -123,8 +199,26 @@ pub struct ProjectSummary {
     pub git_remote: Option<String>,
     pub markers: Vec<String>,
     pub last_modified: Option<u64>,
+    /// Git state when the catalog was last scanned, in one line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
+    /// Other copies of the same repository (same git remote) elsewhere. Pass a
+    /// copy's id or path to the other tools to read that copy instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<CopySummary>,
     pub pinned: bool,
     pub todo_open: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CopySummary {
+    pub id: String,
+    pub source: String,
+    pub path: String,
+    /// The copy a project name resolves to: the newest commit.
+    pub main: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -239,11 +333,12 @@ pub struct GitLogResult {
     pub has_more_hint: bool,
 }
 
+/// One entry per repository: the main copy, with the others under `copies`.
 pub fn tool_list_projects(context: &ToolContext) -> ProjectCatalog {
     let projects = context
-        .projects
+        .groups()
         .iter()
-        .map(|project| context.summary(project))
+        .map(|group| context.summary_with_copies(&context.projects[group.primary()]))
         .collect::<Vec<_>>();
     ProjectCatalog {
         catalog_as_of: context.catalog_as_of,
@@ -298,7 +393,7 @@ pub fn tool_project_overview_cancellable(
         .cloned()
         .unwrap_or_default();
     Ok(ProjectOverview {
-        summary: context.summary(project),
+        summary: context.summary_with_copies(project),
         readme_excerpt,
         readme_truncated,
         top_level,
@@ -668,6 +763,7 @@ mod tests {
             markers_found: vec!["Cargo.toml".to_string()],
             last_modified: None,
             search_key: String::new(),
+            git_state: None,
         };
         project.refresh_search_key();
         project
@@ -703,6 +799,7 @@ mod tests {
             pinned: Vec::new(),
             todos: TodoMap::new(),
             catalog_as_of: Some(1_750_000_000),
+            preferred_sources: Vec::new(),
         }
     }
 
@@ -970,6 +1067,37 @@ mod tests {
         assert!(summary.pinned);
         assert_eq!(summary.todo_open, 1);
         assert!(!catalog.projects[1].pinned);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copies_of_one_repository_list_once_and_resolve_to_the_newest() {
+        let root = test_directory("tools-copies");
+        let mut old = fixture_project("journey", &root.join("old/journey"));
+        let mut new = fixture_project("journey", &root.join("new/journey"));
+        let other = fixture_project("other", &root.join("other"));
+        for (project, commit) in [(&mut old, 100), (&mut new, 200)] {
+            project.has_git = true;
+            project.git_remote = Some("https://github.com/me/journey.git".into());
+            project.git_state = Some(crate::GitState {
+                last_commit: Some(commit),
+                ..crate::GitState::default()
+            });
+        }
+        let context = context_with(vec![old.clone(), new.clone(), other]);
+
+        let catalog = tool_list_projects(&context);
+        assert_eq!(catalog.project_count, 2);
+        let journey = &catalog.projects[0];
+        assert_eq!(journey.path, new.path.to_string_lossy());
+        assert_eq!(journey.copies.len(), 1);
+        assert_eq!(journey.copies[0].path, old.path.to_string_lossy());
+        assert!(!journey.copies[0].main);
+
+        assert_eq!(context.resolve("journey").map(|p| &p.path), Some(&new.path));
+        let by_path = old.path.to_string_lossy().into_owned();
+        assert_eq!(context.resolve(&by_path).map(|p| &p.path), Some(&old.path));
 
         std::fs::remove_dir_all(root).unwrap();
     }

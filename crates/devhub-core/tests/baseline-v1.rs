@@ -45,6 +45,7 @@ fn measure_cache_and_local_scan_baseline() {
                 markers_found: vec!["Cargo.toml".into(), ".git".into()],
                 last_modified: Some(index as u64),
                 search_key: String::new(),
+                git_state: None,
             };
             project.refresh_search_key();
             project

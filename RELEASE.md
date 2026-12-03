@@ -1,39 +1,30 @@
-# DevHub 2.1.6
+# DevHub 2.2.0
 
-This update adds a headless catalog rescan, so the project list stays current without opening the app.
+This update cleans up the project list: each repository appears once, other people's repositories can be left out, and every repository shows its git state.
 
 ## Highlights
 
-### Headless catalog rescan
+### One entry per repository
 
-- `devhub-mcp --scan` runs the same scan as Refresh Projects (local folders and SSH hosts from DevHub's settings) and saves the catalog cache that the app and the MCP tools read. The MCP tools read that cache on every call, so a running server sees the new catalog straight away.
-- An SSH host that cannot be reached keeps its last-known projects, so an unattended run never drops a machine that is only asleep. The scan fails without touching the cache if no source can be scanned.
-- The Linux AppImage forwards `--mcp-scan` to it. A systemd user timer can run it on a schedule:
+- Copies of the same repository (same git remote, whether cloned over https, http or ssh) are listed once. The copy with the newest commit is the main one; the overview lists every copy with its own git state, and clicking one opens it.
+- `preferred_sources` in `config.toml` breaks ties between copies with the same newest commit: `local`, an SSH host's name, or a folder whose copies win, first listed first. Without it local copies come first. After that, a copy without uncommitted changes wins over one with old changes.
+- MCP: `list_projects` returns one entry per repository with the other copies under `copies`. A project name resolves to the main copy; a copy's id or path reads that copy.
 
-```ini
-# devhub-scan.service
-[Service]
-Type=oneshot
-ExecStart=/path/to/DevHub-2.1.6-x86_64.AppImage --mcp-scan
+### Git state in the list
 
-# devhub-scan.timer
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=1h
-Persistent=true
+- Every scan records each repository's branch, upstream, commits ahead and behind, changed files (staged, unstaged, untracked, conflicted), stashes, a merge, rebase, cherry-pick, revert or bisect in progress, and the last commit time. SSH hosts are read in the same scan, without one connection per repository.
+- The project list marks changed files, ahead and behind, conflicts and detached HEADs; the overview shows a one-line summary. `list_projects` carries the same line as `git`. Ahead and behind compare with each copy's last fetch.
 
-[Install]
-WantedBy=timers.target
-```
+### Only your repositories
 
-File contents, git status, diffs and history were already read live; only the list of projects and its metadata needed a rescan.
+- `remote_owners` in `config.toml` lists the remote owners to show; clones of other people's projects are left out, and folders without a remote always stay.
 
-### Headless HTTP MCP server
+### Scanner fixes
 
-- `devhub-mcp --http` serves the same Streamable HTTP endpoint as the in-app switch, on `127.0.0.1` with the port and bearer token saved in DevHub's settings. If no token exists yet, it creates and saves one, as the app does on first start.
-- The Linux AppImage forwards `--mcp-http` to it, next to the existing `--mcp-stdio`.
-- The process exits with an error if the server stops, so systemd (or any supervisor) can restart it.
-- Run either the headless server or the in-app switch, not both: they share the port, and whichever starts second reports the port as in use.
+- A repository above a scan root no longer hides it: a root inside a parent repository's ignored folder (for example `~/Projects/_Engine` when `~/Projects` ignores `_Engine/`) used to lose every repository in it while their subfolders were listed.
+- SSH scans stop at the first project folder, as local scans do, so a workspace no longer turns into one entry per crate or package.
+- A root that is only a git repository is listed and searched inside; overlapping roots no longer list a folder twice.
+- New markers: `pubspec.yaml` (Dart and Flutter) and `*.csproj` (.NET). A repository whose build file sits one folder down takes its type from it.
 
 ### DevHub MCP Server (`devhub-mcp`)
 
@@ -72,7 +63,7 @@ There are two ways to connect DevHub to your editor:
 Packaged stdio commands are:
 
 - Windows: `C:\Users\<you>\AppData\Local\Programs\DevHub\devhub-mcp.exe`
-- Linux: `/path/to/DevHub-2.1.6-x86_64.AppImage` with
+- Linux: `/path/to/DevHub-2.2.0-x86_64.AppImage` with
   `"args": ["--mcp-stdio"]`
 - macOS: `/Applications/DevHub MCP.app/Contents/MacOS/devhub-mcp`
 
@@ -99,7 +90,7 @@ Description=DevHub MCP over HTTP
 After=network-online.target
 
 [Service]
-ExecStart=/path/to/DevHub-2.1.6-x86_64.AppImage --mcp-http
+ExecStart=/path/to/DevHub-2.2.0-x86_64.AppImage --mcp-http
 Restart=on-failure
 RestartSec=10
 
@@ -117,9 +108,9 @@ Lightweight per-project todo tracking accessible via `devhub-mcp list_todos` and
 
 ## Artifacts
 
-- Windows x64: `DevHub-Setup-2.1.6-x64.exe`
-- Linux x64: `DevHub-2.1.6-x86_64.AppImage`
-- macOS Apple Silicon: `DevHub-2.1.6-arm64.dmg`
+- Windows x64: `DevHub-Setup-2.2.0-x64.exe`
+- Linux x64: `DevHub-2.2.0-x86_64.AppImage`
+- macOS Apple Silicon: `DevHub-2.2.0-arm64.dmg`
 
 Every package contains both executable identities, `README.md`, `RELEASE.md`, and `LICENSE`. Platform integration remains native and small:
 

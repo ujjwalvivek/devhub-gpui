@@ -118,6 +118,19 @@ pub struct Config {
 
     #[serde(default)]
     pub mcp_auth_token: Option<String>,
+
+    /// Git remote owners whose repositories are listed (for example a GitHub
+    /// user name). Repositories owned by anyone else, such as clones of other
+    /// people's projects, are left out; folders without a remote always stay.
+    /// Empty lists everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_owners: Vec<String>,
+
+    /// Which copy of a repository wins when copies have the same newest
+    /// commit, first listed first: `local`, an SSH host's name, or a folder
+    /// (any entry with a slash) whose copies win. Empty puts local copies first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preferred_sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -217,6 +230,8 @@ impl Default for Config {
             last_project: None,
             mcp_http_port: default_mcp_http_port(),
             mcp_auth_token: None,
+            remote_owners: Vec::new(),
+            preferred_sources: Vec::new(),
         }
     }
 }
@@ -454,6 +469,20 @@ impl Config {
 
     pub fn normalize(&mut self) {
         self.max_depth = self.max_depth.clamp(1, 20);
+        let mut owners = Vec::<String>::new();
+        for owner in self.remote_owners.drain(..) {
+            let owner = owner.trim().to_string();
+            if !owner.is_empty() && !owners.iter().any(|seen| seen.eq_ignore_ascii_case(&owner)) {
+                owners.push(owner);
+            }
+        }
+        self.remote_owners = owners;
+        self.preferred_sources = self
+            .preferred_sources
+            .drain(..)
+            .map(|source| source.trim().to_string())
+            .filter(|source| !source.is_empty())
+            .collect();
         if self.mcp_http_port == 0 {
             self.mcp_http_port = default_mcp_http_port();
         }
@@ -582,6 +611,8 @@ mod tests {
             }),
             mcp_http_port: default_mcp_http_port(),
             mcp_auth_token: None,
+            remote_owners: vec!["example-owner".into()],
+            preferred_sources: vec!["build".into()],
         };
 
         let serialized = toml::to_string_pretty(&config).unwrap();

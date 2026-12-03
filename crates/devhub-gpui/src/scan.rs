@@ -103,6 +103,7 @@ mod tests {
             markers_found: vec!["Cargo.toml".to_string()],
             last_modified: None,
             search_key: String::new(),
+            git_state: None,
         }
     }
 

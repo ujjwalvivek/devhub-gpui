@@ -82,6 +82,7 @@ impl Fixture {
             markers_found: vec!["Cargo.toml".to_string()],
             last_modified: None,
             search_key: "fixture".to_string(),
+            git_state: None,
         };
         save_projects(std::slice::from_ref(&project)).unwrap();
         save_project_todos(
