@@ -34,7 +34,7 @@ investments or explicit platform boundaries.
 
 ## Status
 
-- Current stage: DevHub-GPUI v2.3.0: project hub with Git, terminal, command
+- Current stage: DevHub-GPUI v2.3.1: project hub with Git, terminal, command
   palette, IDE detection, MCP project intelligence, and todo list
   - Git integration: branch picker, unified diffs, commit history, commit box,
     commit graph, staged/unstaged file actions, Fetch, Push
@@ -234,7 +234,8 @@ investments or explicit platform boundaries.
   `--mcp-http`) serves the existing HTTP endpoint without the GUI, reusing the
   saved port and token. Observed need: after every reboot the agents on two
   machines lost DevHub's MCP until someone opened the app and toggled the switch.
-- Shared todos on 2026-12-04 (after v2.3.0): `todo_host` makes the app keep its
+- V2.3.1 on 2026-12-04: shared todos and the NVIDIA X11 fallback.
+- Shared todos on 2026-12-04 (v2.3.1): `todo_host` makes the app keep its
   todos on one machine over SSH, through `devhub-mcp --todos-get` and
   `--todos-save` (not MCP tools, so deleting stays app-only); folders without a
   remote are keyed `folder:<machine>:<path>` so every machine names them alike.
@@ -2331,7 +2332,7 @@ child process, and no release claim unsupported by validation.
 
 ## Next action
 
-Close v2.3.0 with the full static gate, a real scan checking copy comparisons
+Close v2.3.1 with the full static gate, a real scan checking copy comparisons
 against git, an MCP round trip of add_todo and update_todo over HTTP, and a
 native check of the copies panel on Linux.
 After release, continue defect-only maintenance. P1 and P2 items remain

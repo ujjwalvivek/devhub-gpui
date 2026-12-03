@@ -1,8 +1,16 @@
-# DevHub 2.3.0
+# DevHub 2.3.1
 
-This update gives agents a smaller project list and a way to keep todos, and shows how far each copy of a repository is from the main one.
+This update shares one todo list across machines and fixes a blank window on NVIDIA under Wayland. The 2.3.0 notes follow.
 
 ## Highlights
+
+### 2.3.1
+
+- Todos shared across machines: set `todo_host` in `config.toml` to an SSH host (for example `"datacenter"`) and the app reads and saves its todos there, through that host's `devhub-mcp`. Loads and saves run in the background; an open panel re-checks every 10 seconds. Deleting stays possible from the app only, never through the MCP tools.
+- Todos for folders without a git remote are keyed by machine name and path, so every machine names the same folder the same way.
+- On Linux with NVIDIA, the app restarts itself on X11 (XWayland): GPUI's Wayland renderer there showed only the first frame, so the window stayed blank and unclickable until resized. `DEVHUB_GUI_BACKEND=wayland` or `x11` overrides.
+
+### 2.3.0
 
 ### Copies compared like GitHub branches
 
@@ -65,7 +73,7 @@ There are two ways to connect DevHub to your editor:
 Packaged stdio commands are:
 
 - Windows: `C:\Users\<you>\AppData\Local\Programs\DevHub\devhub-mcp.exe`
-- Linux: `/path/to/DevHub-2.3.0-x86_64.AppImage` with
+- Linux: `/path/to/DevHub-2.3.1-x86_64.AppImage` with
   `"args": ["--mcp-stdio"]`
 - macOS: `/Applications/DevHub MCP.app/Contents/MacOS/devhub-mcp`
 
@@ -92,7 +100,7 @@ Description=DevHub MCP over HTTP
 After=network-online.target
 
 [Service]
-ExecStart=/path/to/DevHub-2.3.0-x86_64.AppImage --mcp-http
+ExecStart=/path/to/DevHub-2.3.1-x86_64.AppImage --mcp-http
 Restart=on-failure
 RestartSec=10
 
@@ -110,9 +118,9 @@ Per-repository todos in the todo panel and through MCP (`list_todos`, `add_todo`
 
 ## Artifacts
 
-- Windows x64: `DevHub-Setup-2.3.0-x64.exe`
-- Linux x64: `DevHub-2.3.0-x86_64.AppImage`
-- macOS Apple Silicon: `DevHub-2.3.0-arm64.dmg`
+- Windows x64: `DevHub-Setup-2.3.1-x64.exe`
+- Linux x64: `DevHub-2.3.1-x86_64.AppImage`
+- macOS Apple Silicon: `DevHub-2.3.1-arm64.dmg`
 
 Every package contains both executable identities, `README.md`, `RELEASE.md`, and `LICENSE`. Platform integration remains native and small:
 
