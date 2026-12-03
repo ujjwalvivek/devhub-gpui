@@ -13,7 +13,7 @@ A local-first project hub for local and SSH repositories, built in Rust with GPU
 - Open projects directly in Zed or another compatible detected editor, or in hx (Helix) in a new terminal window, over SSH for remote projects. `terminal` in `config.toml` picks the terminal (for example `"ghostty"`); otherwise `$TERMINAL` or the first supported terminal on PATH is used.
 - Navigate common workflows from the keyboard and command palette.
 - Expose bounded project intelligence through MCP: a compact or full catalog, files, search and git, read-only, plus `add_todo` and `update_todo` for DevHub's todo list.
-- Keep per-repository todos beside the project panel; agents can add and finish them, and finished items stay as a record of the work.
+- Keep per-repository todos beside the project panel; agents can add and finish them, and finished items stay as a record of the work. Set `todo_host` in `config.toml` (an SSH host, for example `"datacenter"`) to share one todo list across machines: the app reads and saves it on that host through its `devhub-mcp`, and only the app can delete items.
 - Compare each copy of a repository with its main copy (commits ahead and behind) and show when each copy last fetched.
 
 Two settings in `config.toml` shape the catalog. `remote_owners` lists the git remote owners whose repositories are shown (for example `["your-github-name"]`); repositories owned by anyone else are left out and folders without a remote always stay. `preferred_sources` decides which copy of a repository is the main one when copies share the same newest commit: list `local`, an SSH host's name, or a folder, first listed first (for example `["/srv/mirror", "local"]`).

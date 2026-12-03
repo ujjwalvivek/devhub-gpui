@@ -16,13 +16,14 @@ use devhub_core::{
     list_local_subdirs, list_project_tree_cancellable, list_remote_subdirs_cancellable,
     load_projects_with_diagnostics, load_todos, local_roots, open_project_in_zed,
     read_project_file_cancellable, read_project_readme_cancellable, read_recent_activity,
-    retain_owned_projects, save_project_todos_merged, save_projects_with_diagnostics,
-    scan_directories_cancellable, scan_remote_host_cancellable, search_project_content_cancellable,
-    sort_projects, todo_store_key, todos_path, validate_remote_path, validate_ssh_host,
-    ActivityEntry, AppearanceMode, CancellationToken, CommitEntry, CommitFileChange, Config,
-    CopyGroup, DirectoryEntry, FileEntry, GitBranch, GitDiffKind, GitError, GitErrorKind,
-    GitFileChange, GitOperationResult, GitStatus, PersistenceEvent, PersistenceFailure, Project,
-    ProjectLocator, RemoteHostConfig, SearchHit, ThemeId, TodoItem, TreeListing, HISTORY_PAGE_SIZE,
+    remote_load_todos, remote_save_todos, retain_owned_projects, save_project_todos_merged,
+    save_projects_with_diagnostics, scan_directories_cancellable, scan_remote_host_cancellable,
+    search_project_content_cancellable, sort_projects, todo_store_key, todos_path,
+    validate_remote_path, validate_ssh_host, ActivityEntry, AppearanceMode, CancellationToken,
+    CommitEntry, CommitFileChange, Config, CopyGroup, DirectoryEntry, FileEntry, GitBranch,
+    GitDiffKind, GitError, GitErrorKind, GitFileChange, GitOperationResult, GitStatus,
+    PersistenceEvent, PersistenceFailure, Project, ProjectLocator, RemoteHostConfig, SearchHit,
+    ThemeId, TodoItem, TreeListing, HISTORY_PAGE_SIZE,
 };
 use devhub_gpui::{
     detect_editors, filtered_commands, filtered_editors, filtered_project_indices, filtered_themes,
@@ -56,6 +57,8 @@ const GIT_WATCH_QUIET_TICKS: usize = 2;
 const GIT_REMOTE_POLL_INTERVAL: Duration = Duration::from_millis(1_500);
 /// How often an open todo panel checks the todo file for changes from agents.
 const TODO_WATCH_INTERVAL: Duration = Duration::from_secs(2);
+/// How often an open todo panel re-reads a todo list kept on another machine.
+const TODO_REMOTE_WATCH_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_RENDERED_DIFF_LINES: usize = 5_000;
 
 #[derive(Clone, Copy)]
@@ -187,6 +190,13 @@ struct DevHubLite {
     /// Modification time of the todo file when the panel last read it.
     todo_file_modified: Option<std::time::SystemTime>,
     todo_watch_generation: u64,
+    /// Guards against a slow todo fetch from another machine landing after a newer one.
+    todo_fetch_generation: u64,
+    /// When the user last changed a todo, so polling does not overwrite a
+    /// save that is still on its way to the todo host.
+    todo_last_edit: Option<std::time::Instant>,
+    /// The todo key the panel's items belong to.
+    todo_known_project: Option<String>,
     context_pane_visible: bool,
     tree_state: LoadState<TreeListing>,
     tree_generation: u64,
@@ -473,6 +483,9 @@ impl DevHubLite {
             todo_known_ids: HashSet::new(),
             todo_file_modified: None,
             todo_watch_generation: 0,
+            todo_fetch_generation: 0,
+            todo_last_edit: None,
+            todo_known_project: None,
             context_pane_visible: true,
             tree_state: LoadState::Idle,
             tree_generation: 0,
@@ -3790,7 +3803,7 @@ impl DevHubLite {
             return;
         }
 
-        let items = self.load_todo_items(&project);
+        let items = self.load_todo_items(&project, cx);
         if let Some(entity) = self.todo_panel_entity.as_ref() {
             entity.update(cx, |panel, cx| {
                 panel.set_project(project.name.clone(), items, cx);
@@ -3824,7 +3837,7 @@ impl DevHubLite {
         let Some(project) = self.selected_project().cloned() else {
             return;
         };
-        let items = self.load_todo_items(&project);
+        let items = self.load_todo_items(&project, cx);
         if let Some(entity) = self.todo_panel_entity.as_ref() {
             entity.update(cx, |panel, cx| {
                 panel.set_project(project.name.clone(), items, cx);
@@ -3832,7 +3845,28 @@ impl DevHubLite {
         }
     }
 
-    fn load_todo_items(&mut self, project: &Project) -> Vec<TodoItem> {
+    /// The SSH host keeping the shared todo list, if this machine uses one.
+    fn todo_host(&self) -> Option<String> {
+        self.config
+            .todo_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(str::to_string)
+    }
+
+    fn load_todo_items(&mut self, project: &Project, cx: &mut Context<Self>) -> Vec<TodoItem> {
+        if let Some(host) = self.todo_host() {
+            // Shared list on another machine: show what the panel already has
+            // for this project while the current list loads in the background.
+            self.fetch_remote_todos(host, project.clone(), cx);
+            return self
+                .todo_panel_entity
+                .as_ref()
+                .filter(|_| self.todo_known_project.as_deref() == Some(&todo_store_key(project)))
+                .map(|entity| entity.read(cx).items().to_vec())
+                .unwrap_or_default();
+        }
         self.todo_file_modified = todo_file_modified();
         match load_todos() {
             Ok(report) => {
@@ -3843,6 +3877,7 @@ impl DevHubLite {
                     .cloned()
                     .unwrap_or_default();
                 self.todo_known_ids = items.iter().map(|item| item.id.clone()).collect();
+                self.todo_known_project = Some(todo_store_key(project));
                 items
             }
             Err(error) => {
@@ -3853,10 +3888,16 @@ impl DevHubLite {
     }
 
     fn save_todos(&mut self, items: &[TodoItem], cx: &mut Context<Self>) {
-        let Some(project) = self.selected_project() else {
+        let Some(project) = self.selected_project().cloned() else {
             return;
         };
+        let project = &project;
         let name = project.name.clone();
+        self.todo_last_edit = Some(std::time::Instant::now());
+        if let Some(host) = self.todo_host() {
+            self.save_remote_todos(host, project.clone(), items.to_vec(), cx);
+            return;
+        }
         match save_project_todos_merged(&todo_store_key(project), items, &self.todo_known_ids) {
             Ok(report) => {
                 self.persistence_history.record_events(report.events);
@@ -3875,19 +3916,111 @@ impl DevHubLite {
         cx.notify();
     }
 
+    /// Shows `items` as the panel's list for `project` and remembers them as seen.
+    fn show_todos(&mut self, project: &Project, items: Vec<TodoItem>, cx: &mut Context<Self>) {
+        self.todo_known_ids = items.iter().map(|item| item.id.clone()).collect();
+        self.todo_known_project = Some(todo_store_key(project));
+        if let Some(entity) = self.todo_panel_entity.as_ref() {
+            if entity.read(cx).items() != items.as_slice() {
+                let name = project.name.clone();
+                entity.update(cx, |panel, cx| panel.set_project(name, items, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Loads the selected project's todos from the todo host in the background.
+    fn fetch_remote_todos(&mut self, host: String, project: Project, cx: &mut Context<Self>) {
+        self.todo_fetch_generation = self.todo_fetch_generation.wrapping_add(1);
+        let generation = self.todo_fetch_generation;
+        let key = todo_store_key(&project);
+        let task_key = key.clone();
+        let task_host = host.clone();
+        let task = cx.background_executor().spawn(async move {
+            remote_load_todos(&task_host, &task_key, &CancellationToken::new())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let current = this.selected_project().map(todo_store_key);
+                if this.todo_fetch_generation != generation || current.as_deref() != Some(&key) {
+                    return;
+                }
+                match result {
+                    Ok(items) => this.show_todos(&project, items, cx),
+                    Err(error) => {
+                        this.launch_error = Some(format!("Todos on {host}: {error}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Saves the panel's list to the todo host in the background and shows
+    /// the merged result (items agents added meanwhile included).
+    fn save_remote_todos(
+        &mut self,
+        host: String,
+        project: Project,
+        items: Vec<TodoItem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.todo_fetch_generation = self.todo_fetch_generation.wrapping_add(1);
+        let generation = self.todo_fetch_generation;
+        let key = todo_store_key(&project);
+        let known = self.todo_known_ids.clone();
+        let task_host = host.clone();
+        let task = cx.background_executor().spawn(async move {
+            remote_save_todos(&task_host, &key, &items, &known, &CancellationToken::new())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(saved) => {
+                    if this.todo_fetch_generation == generation
+                        && this.selected_project().map(todo_store_key)
+                            == Some(todo_store_key(&project))
+                    {
+                        this.show_todos(&project, saved, cx);
+                    }
+                }
+                Err(error) => {
+                    this.launch_error = Some(format!("Todos on {host}: not saved ({error})"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// While the todo panel is open, reloads it when the todo file changes on
     /// disk (an agent added or finished a todo).
     fn watch_todo_file(&mut self, cx: &mut Context<Self>) {
         self.todo_watch_generation = self.todo_watch_generation.wrapping_add(1);
         let generation = self.todo_watch_generation;
+        let interval = if self.todo_host().is_some() {
+            TODO_REMOTE_WATCH_INTERVAL
+        } else {
+            TODO_WATCH_INTERVAL
+        };
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(TODO_WATCH_INTERVAL).await;
+            cx.background_executor().timer(interval).await;
             let active = this
                 .update(cx, |this, cx| {
                     if this.todo_watch_generation != generation || !this.todo_panel_visible {
                         return false;
                     }
-                    if todo_file_modified() != this.todo_file_modified {
+                    if this.todo_host().is_some() {
+                        // A save may still be on its way: do not poll over it.
+                        let recently_edited = this
+                            .todo_last_edit
+                            .is_some_and(|at| at.elapsed() < TODO_REMOTE_WATCH_INTERVAL / 2);
+                        if !recently_edited {
+                            this.refresh_todo_panel(cx);
+                        }
+                    } else if todo_file_modified() != this.todo_file_modified {
                         this.refresh_todo_panel(cx);
                     }
                     true

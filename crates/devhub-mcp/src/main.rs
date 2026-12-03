@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use devhub_core::{
-    compare_copies, generate_mcp_auth_token, load_projects, retain_owned_projects, save_projects,
-    scan_directories_cancellable, scan_remote_host_cancellable, sort_projects, CancellationToken,
-    Config, ProjectSource,
+    compare_copies, generate_mcp_auth_token, load_project_todos, load_projects,
+    retain_owned_projects, save_project_todos_merged, save_projects, scan_directories_cancellable,
+    scan_remote_host_cancellable, sort_projects, CancellationToken, Config, ProjectSource,
+    TodoSave,
 };
 use devhub_mcp::http::McpHttpServer;
 use devhub_mcp::DevHubMcp;
@@ -11,19 +12,53 @@ use rmcp::ServiceExt;
 
 const USAGE: &str = "usage: devhub-mcp            serve MCP over stdio (default)
        devhub-mcp --http     serve MCP over HTTP on 127.0.0.1, port and token from DevHub's config
-       devhub-mcp --scan     rescan the project catalog (DevHub's Refresh Projects) and save it";
+       devhub-mcp --scan     rescan the project catalog (DevHub's Refresh Projects) and save it
+       devhub-mcp --todos-get KEY    print one project's todos as JSON (for DevHub on other machines)
+       devhub-mcp --todos-save KEY   save one project's todos from JSON on stdin, print the result";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
         None | Some("--stdio") | Some("--mcp-stdio") => serve_stdio(),
         Some("--http") => serve_http(),
         Some("--scan") => scan(),
+        Some("--todos-get") => todos_get(),
+        Some("--todos-save") => todos_save(),
         Some("-h") | Some("--help") => {
             println!("{USAGE}");
             Ok(())
         }
         Some(other) => Err(format!("unknown argument {other}\n{USAGE}").into()),
     }
+}
+
+fn todo_key_argument() -> Result<String, Box<dyn std::error::Error>> {
+    std::env::args()
+        .nth(2)
+        .filter(|key| !key.trim().is_empty())
+        .ok_or_else(|| format!("missing todo key\n{USAGE}").into())
+}
+
+/// Prints one project's todo list, for a DevHub on another machine that keeps
+/// its todos here (its `todo_host`). Not an MCP tool.
+fn todos_get() -> Result<(), Box<dyn std::error::Error>> {
+    let items = load_project_todos(&todo_key_argument()?)?;
+    println!("{}", serde_json::to_string(&items)?);
+    Ok(())
+}
+
+/// Saves one project's list sent by a DevHub on another machine, merged as a
+/// local save is (the user's deletions are kept, items added since by agents
+/// stay), and prints the saved list. Deleting is possible only this way, from
+/// the app, never through the MCP tools.
+fn todos_save() -> Result<(), Box<dyn std::error::Error>> {
+    let key = todo_key_argument()?;
+    let mut input = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
+    let save: TodoSave = serde_json::from_str(input.trim())?;
+    let known = save.known_ids.into_iter().collect();
+    let report = save_project_todos_merged(&key, &save.items, &known)?;
+    println!("{}", serde_json::to_string(&report.value)?);
+    Ok(())
 }
 
 fn serve_stdio() -> Result<(), Box<dyn std::error::Error>> {

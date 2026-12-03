@@ -136,6 +136,11 @@ pub struct Config {
     /// uses `$TERMINAL`, then the first supported terminal on PATH.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+
+    /// SSH host whose DevHub keeps the todo list (e.g. `datacenter`), so every
+    /// machine shares one list. Unset keeps todos in this machine's file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -238,6 +243,7 @@ impl Default for Config {
             remote_owners: Vec::new(),
             preferred_sources: Vec::new(),
             terminal: None,
+            todo_host: None,
         }
     }
 }
@@ -620,6 +626,7 @@ mod tests {
             remote_owners: vec!["example-owner".into()],
             preferred_sources: vec!["build".into()],
             terminal: Some("ghostty".into()),
+            todo_host: Some("datacenter".into()),
         };
 
         let serialized = toml::to_string_pretty(&config).unwrap();

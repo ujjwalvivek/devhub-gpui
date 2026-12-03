@@ -60,6 +60,10 @@ impl TodoPanel {
         cx.notify();
     }
 
+    pub(crate) fn items(&self) -> &[TodoItem] {
+        &self.items
+    }
+
     pub(crate) fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
     }

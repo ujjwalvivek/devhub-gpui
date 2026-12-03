@@ -1155,9 +1155,10 @@ mod tests {
         write_files(&root);
         let project = fixture_project("fixture", &root);
         let mut context = context_with(vec![project.clone()]);
-        context
-            .todos
-            .insert(todo_key(&project), vec![TodoItem::new("wire the renderer")]);
+        context.todos.insert(
+            todo_store_key(&project),
+            vec![TodoItem::new("wire the renderer")],
+        );
 
         let overview = tool_project_overview(&context, &project).unwrap();
 
@@ -1212,7 +1213,7 @@ mod tests {
         let mut context = context_with(vec![alpha.clone(), beta]);
         context.pinned.push(ProjectLocator::from_project(&alpha));
         context.todos.insert(
-            todo_key(&alpha),
+            todo_store_key(&alpha),
             vec![TodoItem::new("open item"), {
                 let mut item = TodoItem::new("done item");
                 item.done = true;

@@ -234,6 +234,11 @@ investments or explicit platform boundaries.
   `--mcp-http`) serves the existing HTTP endpoint without the GUI, reusing the
   saved port and token. Observed need: after every reboot the agents on two
   machines lost DevHub's MCP until someone opened the app and toggled the switch.
+- Shared todos on 2026-12-04 (after v2.3.0): `todo_host` makes the app keep its
+  todos on one machine over SSH, through `devhub-mcp --todos-get` and
+  `--todos-save` (not MCP tools, so deleting stays app-only); folders without a
+  remote are keyed `folder:<machine>:<path>` so every machine names them alike.
+  Chosen over syncing the file because two writers on two copies lose edits.
 - V2.3.0 on 2026-12-04: copies compared with the main copy in commits ahead and
   behind (counted with git rev-list in a repository holding both commits; one
   SSH call per host) and last fetch time on every git line; compact

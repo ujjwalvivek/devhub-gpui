@@ -51,8 +51,9 @@ pub use repo_state::{
     relative_age, retain_owned_projects, CopyComparison, GitState, RemoteIdentity,
 };
 pub use todos::{
-    add_project_todo, load_todos, save_project_todos, save_project_todos_merged, todo_key,
-    todo_store_key, todos_path, update_project_todo, TodoItem, TodoMap,
+    add_project_todo, load_project_todos, load_todos, remote_load_todos, remote_save_todos,
+    save_project_todos, save_project_todos_merged, todo_key, todo_store_key, todos_path,
+    update_project_todo, TodoItem, TodoMap, TodoSave,
 };
 pub use tools::{
     tool_add_todo, tool_git_diff, tool_git_diff_cancellable, tool_git_log,

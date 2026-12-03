@@ -105,14 +105,50 @@ struct TodoFile {
 
 /// The key a project's todos are stored under: the repository (its normalised
 /// git remote) when it has one, so every copy shares one list; otherwise the
-/// copy itself.
+/// folder on its machine, named the same from every machine (a folder on
+/// marchy is `folder:marchy:/path` whether it is scanned locally there or
+/// over SSH from elsewhere), so a shared todo list finds it either way.
 pub fn todo_store_key(project: &Project) -> String {
-    project
+    if let Some(identity) = project
         .git_remote
         .as_deref()
         .and_then(crate::RemoteIdentity::parse)
-        .map(|identity| format!("repo:{}", identity.key()))
-        .unwrap_or_else(|| todo_key(project))
+    {
+        return format!("repo:{}", identity.key());
+    }
+    let machine = match project.source.host() {
+        Some(host) => machine_name_of_ssh_host(host),
+        None => local_machine_name(),
+    };
+    format!("folder:{machine}:{}", project.path.display())
+}
+
+/// `marchy@marchy` -> `marchy`, `me@box.tail.ts.net` -> `box`.
+fn machine_name_of_ssh_host(host: &str) -> String {
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host);
+    host.split('.').next().unwrap_or(host).to_ascii_lowercase()
+}
+
+/// This machine's short host name, lowercase; `local` when it cannot be read.
+fn local_machine_name() -> String {
+    let name = std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        })
+        .unwrap_or_default();
+    let name = machine_name_of_ssh_host(name.trim());
+    if name.is_empty() {
+        "local".into()
+    } else {
+        name
+    }
 }
 
 pub fn todo_key(project: &Project) -> String {
@@ -348,6 +384,68 @@ fn update_project_todo_to_path(
     })
     .map(|report| report.value)
     .map_err(|error| error.to_string())
+}
+
+/// One project's list from this machine's todo file.
+pub fn load_project_todos(key: &str) -> Result<Vec<TodoItem>, String> {
+    load_todos()
+        .map(|report| report.value.get(key).cloned().unwrap_or_default())
+        .map_err(|error| error.to_string())
+}
+
+/// What the app sends to save a project's list kept on another machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TodoSave {
+    pub items: Vec<TodoItem>,
+    pub known_ids: Vec<String>,
+}
+
+/// The shell that runs devhub-mcp on the machine keeping the todo list:
+/// `~/.local/bin/devhub-mcp` if it is there, else the one on PATH.
+const REMOTE_DEVHUB_MCP: &str = r#"p="$HOME/.local/bin/devhub-mcp"
+if [ ! -x "$p" ]; then
+    p="$(command -v devhub-mcp)" || { echo "devhub-mcp is not installed on this host" >&2; exit 127; }
+fi
+"#;
+
+/// Reads a project's todos from the DevHub on `host` over SSH.
+pub fn remote_load_todos(
+    host: &str,
+    key: &str,
+    cancellation: &crate::CancellationToken,
+) -> Result<Vec<TodoItem>, String> {
+    let host = crate::validate_ssh_host(host)?;
+    let script = format!(
+        "{REMOTE_DEVHUB_MCP}\"$p\" --todos-get {}\n",
+        crate::shell_quote(key)
+    );
+    let output = crate::remote::run_remote_scan_script(&host, &script, cancellation)?;
+    serde_json::from_str(output.trim())
+        .map_err(|error| format!("reading todos from {host}: {error}"))
+}
+
+/// Saves the todo panel's list to the DevHub on `host` over SSH, merged the
+/// same way as a local save; returns the saved list.
+pub fn remote_save_todos(
+    host: &str,
+    key: &str,
+    items: &[TodoItem],
+    known_ids: &std::collections::HashSet<String>,
+    cancellation: &crate::CancellationToken,
+) -> Result<Vec<TodoItem>, String> {
+    let host = crate::validate_ssh_host(host)?;
+    let payload = serde_json::to_string(&TodoSave {
+        items: items.to_vec(),
+        known_ids: known_ids.iter().cloned().collect(),
+    })
+    .map_err(|error| format!("serializing todos: {error}"))?;
+    // One JSON line in a quoted here-document: nothing in it is expanded.
+    let script = format!(
+        "{REMOTE_DEVHUB_MCP}\"$p\" --todos-save {} <<'DEVHUB_TODOS_END'\n{payload}\nDEVHUB_TODOS_END\n",
+        crate::shell_quote(key)
+    );
+    let output = crate::remote::run_remote_scan_script(&host, &script, cancellation)?;
+    serde_json::from_str(output.trim()).map_err(|error| format!("saving todos on {host}: {error}"))
 }
 
 /// Loads (recovering a damaged file first), changes and saves the todo map,
@@ -668,5 +766,61 @@ mod tests {
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ))
             .join("todos.toml")
+    }
+
+    #[test]
+    fn folders_without_a_remote_are_keyed_by_machine_from_everywhere() {
+        assert_eq!(machine_name_of_ssh_host("marchy@marchy"), "marchy");
+        assert_eq!(machine_name_of_ssh_host("Datacenter"), "datacenter");
+        assert_eq!(
+            machine_name_of_ssh_host("me@box.tail1db465.ts.net:22"),
+            "box"
+        );
+
+        let over_ssh = fixture_project(
+            "notes",
+            ProjectSource::Remote {
+                name: "Marchy".into(),
+                host: "marchy@marchy".into(),
+            },
+        );
+        assert!(todo_store_key(&over_ssh).starts_with("folder:marchy:"));
+        let mut repo = fixture_project("app", ProjectSource::Local);
+        repo.git_remote = Some("git@github.com:me/app.git".into());
+        assert_eq!(todo_store_key(&repo), "repo:github.com/me/app");
+    }
+
+    /// Runs against a real todo host: `DEVHUB_TODO_HOST=datacenter cargo test
+    /// -p devhub-core -- --ignored todo_host`. Adds an item under a throwaway
+    /// key, reads it back, deletes it as the panel does, and checks it is gone.
+    #[test]
+    #[ignore = "needs DEVHUB_TODO_HOST, an SSH host with devhub-mcp installed"]
+    fn todo_host_round_trip_over_ssh() {
+        let Ok(host) = std::env::var("DEVHUB_TODO_HOST") else {
+            return;
+        };
+        let cancellation = crate::CancellationToken::new();
+        let key = format!("folder:devhub-test:/round-trip-{}", std::process::id());
+        let item = TodoItem::new("round trip");
+        let none = std::collections::HashSet::new();
+        let saved = remote_save_todos(
+            &host,
+            &key,
+            std::slice::from_ref(&item),
+            &none,
+            &cancellation,
+        )
+        .expect("save on the todo host");
+        assert_eq!(saved, std::slice::from_ref(&item));
+        assert_eq!(
+            remote_load_todos(&host, &key, &cancellation).unwrap(),
+            std::slice::from_ref(&item)
+        );
+        let known = [item.id.clone()].into_iter().collect();
+        let after = remote_save_todos(&host, &key, &[], &known, &cancellation).unwrap();
+        assert!(after.is_empty());
+        assert!(remote_load_todos(&host, &key, &cancellation)
+            .unwrap()
+            .is_empty());
     }
 }
