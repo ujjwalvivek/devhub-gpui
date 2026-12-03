@@ -1,6 +1,6 @@
 # DevHub 2.3.1
 
-This update shares one todo list across machines and fixes a blank window on NVIDIA under Wayland. The 2.3.0 notes follow.
+This update shares one todo list across machines. The 2.3.0 notes follow.
 
 ## Highlights
 
@@ -8,7 +8,7 @@ This update shares one todo list across machines and fixes a blank window on NVI
 
 - Todos shared across machines: set `todo_host` in `config.toml` to an SSH host (for example `"datacenter"`) and the app reads and saves its todos there, through that host's `devhub-mcp`. Loads and saves run in the background; an open panel re-checks every 10 seconds. Deleting stays possible from the app only, never through the MCP tools.
 - Todos for folders without a git remote are keyed by machine name and path, so every machine names the same folder the same way.
-- On Linux with NVIDIA, the app restarts itself on X11 (XWayland): GPUI's Wayland renderer there showed only the first frame, so the window stayed blank and unclickable until resized. `DEVHUB_GUI_BACKEND=wayland` or `x11` overrides.
+- `DEVHUB_GUI_BACKEND=x11` starts the app on X11 (XWayland) instead of Wayland. Known issue on NVIDIA under niri: on Wayland the window can stay blank and unclickable until it is resized once.
 
 ### 2.3.0
 

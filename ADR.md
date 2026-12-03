@@ -234,7 +234,7 @@ investments or explicit platform boundaries.
   `--mcp-http`) serves the existing HTTP endpoint without the GUI, reusing the
   saved port and token. Observed need: after every reboot the agents on two
   machines lost DevHub's MCP until someone opened the app and toggled the switch.
-- V2.3.1 on 2026-12-04: shared todos and the NVIDIA X11 fallback.
+- V2.3.1 on 2026-12-04: shared todos; X11 only on request (`DEVHUB_GUI_BACKEND=x11`): restarting on X11 by default under NVIDIA left the window invisible under xwayland-satellite on niri, so it was reverted the same day. The Wayland blank-until-resize issue on NVIDIA stays open.
 - Shared todos on 2026-12-04 (v2.3.1): `todo_host` makes the app keep its
   todos on one machine over SSH, through `devhub-mcp --todos-get` and
   `--todos-save` (not MCP tools, so deleting stays app-only); folders without a
